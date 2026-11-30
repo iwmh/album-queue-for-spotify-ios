@@ -1,0 +1,299 @@
+import Foundation
+
+protocol SpotifyAccess: Sendable {
+    func accessToken(rejecting: String?) async throws -> String
+    func invalidate(rejected: String) async throws
+    func allowManualRetry() async
+}
+
+struct SpotifyClient: SpotifyServing {
+    private static let base = URL(string: "https://api.spotify.com/v1")!
+    private let transport: any HTTPTransport
+    private let access: any SpotifyAccess
+    private let rateLimit = RateLimit()
+
+    init(transport: any HTTPTransport, access: any SpotifyAccess) {
+        self.transport = transport
+        self.access = access
+    }
+
+    func allowManualRetry() async {
+        await rateLimit.allowManualRetry()
+        await access.allowManualRetry()
+    }
+
+    func account() async throws -> SpotifyAccount {
+        let dto: ProfileDTO = try await get(url("me"))
+        return SpotifyAccount(id: dto.account_id ?? dto.id, userID: dto.id, name: dto.display_name ?? dto.id)
+    }
+
+    func search(_ query: String, offset: Int) async throws -> CatalogPage<Album> {
+        let endpoint = url("search", [
+            .init(name: "type", value: "album"), .init(name: "q", value: query),
+            .init(name: "limit", value: "10"), .init(name: "offset", value: String(offset))
+        ])
+        let dto: SearchDTO = try await get(endpoint)
+        let next = try dto.albums.next.map {
+            let next = try validatedPageURL($0, for: endpoint)
+            guard let offset = URLComponents(url: next, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "offset" })?.value.flatMap(Int.init),
+                offset > dto.albums.offset else { throw AppError.invalidResponse }
+            return offset
+        }
+        return CatalogPage(items: dto.albums.items.compactMap { entry in
+            guard let entry, query != "tag:new" || entry.album_type == "album" else { return nil }
+            return entry.album
+        }, nextOffset: next.flatMap { $0 <= 1000 ? $0 : nil })
+    }
+
+    func savedAlbums() async throws -> [Album] {
+        let items: [SavedAlbumDTO] = try await allPages(url("me/albums", limit: 50))
+        return items.map { $0.album.album }
+    }
+
+    func album(id: String) async throws -> Album {
+        guard id.isSpotifyID else { throw AppError.invalidResponse }
+        let dto: AlbumDTO = try await get(url("albums/\(id)"))
+        return dto.album
+    }
+
+    func tracks(albumID: String) async throws -> [Track] {
+        guard albumID.isSpotifyID else { throw AppError.invalidResponse }
+        let items: [TrackDTO] = try await allPages(url("albums/\(albumID)/tracks", limit: 50))
+        return items.map(\.track).sorted { ($0.disc, $0.number) < ($1.disc, $1.number) }
+    }
+
+    func playlists() async throws -> [Playlist] {
+        let items: [PlaylistDTO?] = try await allPages(url("me/playlists", limit: 50))
+        return items.compactMap { $0?.playlist }
+    }
+
+    func playlist(id: String) async throws -> Playlist {
+        guard id.isSpotifyID else { throw AppError.invalidResponse }
+        let dto: PlaylistDTO = try await get(url("playlists/\(id)", [
+            .init(name: "fields", value: "id,name,description,owner(id),public,collaborative,snapshot_id")
+        ]))
+        return dto.playlist
+    }
+
+    func playlistItems(id: String) async throws -> [PlaylistItem] {
+        guard id.isSpotifyID else { throw AppError.invalidResponse }
+        let items: [PlaylistItemDTO?] = try await allPages(url("playlists/\(id)/items", limit: 50))
+        return items.map { wrapper in
+            let item = wrapper?.item ?? wrapper?.track
+            let isAlbumTrack = item?.type == "track" && wrapper?.is_local != true && item?.is_local != true
+            let original = item?.linked_from?.uri ?? item?.uri
+            return PlaylistItem(uri: original, alternateURI: original == item?.uri ? nil : item?.uri,
+                                album: isAlbumTrack ? item?.album?.album : nil)
+        }
+    }
+
+    func createPlaylist(marker: String) async throws -> Playlist {
+        let result: PlaylistDTO = try await write("POST", to: url("me/playlists"),
+                                                   body: CreatePlaylistDTO(name: "次に聴く", description: marker))
+        return result.playlist
+    }
+
+    func append(_ uris: [String], to id: String) async throws {
+        guard id.isSpotifyID, (1...100).contains(uris.count) else { throw AppError.invalidResponse }
+        let _: SnapshotDTO = try await write("POST", to: url("playlists/\(id)/items"), body: AppendDTO(uris: uris))
+    }
+
+    func remove(_ uris: [String], from id: String, snapshot: String) async throws {
+        guard id.isSpotifyID, (1...100).contains(uris.count) else { throw AppError.invalidResponse }
+        let body = RemoveDTO(items: uris.map { .init(uri: $0) }, snapshot_id: snapshot)
+        let _: SnapshotDTO = try await write("DELETE", to: url("playlists/\(id)/items"), body: body)
+    }
+
+    private func url(_ path: String, _ parameters: [URLQueryItem] = []) -> URL {
+        var parts = URLComponents(url: Self.base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        parts.queryItems = parameters.isEmpty ? nil : parameters
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return parts.url!
+    }
+
+    private func url(_ path: String, limit: Int) -> URL {
+        url(path, [.init(name: "limit", value: String(limit))])
+    }
+
+    private func validatedPageURL(_ next: String, for endpoint: URL) throws -> URL {
+        guard let url = URL(string: next), url.scheme == "https", url.host == "api.spotify.com",
+              url.port == nil, url.user == nil, url.password == nil, url.path == endpoint.path
+        else { throw AppError.invalidResponse }
+        return url
+    }
+
+    private func allPages<Item: Decodable>(_ first: URL) async throws -> [Item] {
+        var results: [Item] = []
+        var next: URL? = first
+        var visited: Set<URL> = []
+        while let endpoint = next {
+            guard visited.insert(endpoint).inserted else { throw AppError.invalidResponse }
+            let page: PageDTO<Item> = try await get(endpoint)
+            results += page.items
+            next = try page.next.map { try validatedPageURL($0, for: first) }
+        }
+        return results
+    }
+
+    private func get<Value: Decodable>(_ url: URL) async throws -> Value {
+        try await send(URLRequest(url: url))
+    }
+
+    private func write<Body: Encodable, Value: Decodable>(_ method: String, to url: URL, body: Body) async throws -> Value {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        return try await send(request)
+    }
+
+    private func send<Value: Decodable>(_ original: URLRequest) async throws -> Value {
+        try await rateLimit.check()
+        var request = original
+        request.timeoutInterval = 20
+        var token = try await access.accessToken(rejecting: nil)
+        var refreshed = false
+        var waited = false
+        while true {
+            try await rateLimit.check()
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await transport.send(request)
+            switch response.statusCode {
+            case 200...299:
+                do { return try JSONDecoder().decode(Value.self, from: data) }
+                catch { throw AppError.invalidResponse }
+            case 401 where !refreshed:
+                token = try await access.accessToken(rejecting: token)
+                refreshed = true
+            case 401:
+                try await access.invalidate(rejected: token)
+                throw AppError.signInRequired
+            case 403: throw AppError.forbidden
+            case 404: throw AppError.notFound
+            case 429:
+                let seconds = retryAfter(response)
+                if let seconds, seconds <= 5, !waited {
+                    _ = await rateLimit.limited(seconds: seconds)
+                    try await Task.sleep(for: .seconds(seconds))
+                    await rateLimit.allowManualRetry()
+                    waited = true
+                } else {
+                    throw await rateLimit.limited(seconds: seconds)
+                }
+            default: throw AppError.http(response.statusCode)
+            }
+        }
+    }
+}
+
+private struct PageDTO<Item: Decodable>: Decodable {
+    let items: [Item]
+    let next: String?
+    let offset: Int
+}
+
+private struct SearchDTO: Decodable { let albums: PageDTO<AlbumDTO?> }
+private struct SavedAlbumDTO: Decodable { let album: AlbumDTO }
+private struct ProfileDTO: Decodable {
+    let id: String
+    let account_id: String?
+    let display_name: String?
+}
+
+private struct RestrictionDTO: Decodable {
+    let reason: String?
+    var message: String {
+        switch reason {
+        case "market": "この地域では配信されていません"
+        case "product": "現在のSpotifyプランでは再生できません"
+        case "explicit": "露骨な表現を含むコンテンツの設定で制限されています"
+        case let reason?: "Spotifyで再生制限があります（\(reason)）"
+        case nil: "Spotifyで再生制限があります"
+        }
+    }
+}
+
+private struct AlbumDTO: Decodable {
+    struct Artist: Decodable { let name: String }
+    struct Image: Decodable { let url: String }
+    let id: String
+    let name: String
+    let artists: [Artist]?
+    let release_date: String?
+    let images: [Image]?
+    let total_tracks: Int?
+    let album_type: String?
+    let restrictions: RestrictionDTO?
+
+    var album: Album {
+        Album(id: id, title: name, artist: (artists ?? []).map(\.name).joined(separator: "、"),
+              date: release_date, artwork: (images ?? []).compactMap { URL(string: $0.url) }
+                .first { $0.scheme == "https" }, trackCount: total_tracks, restriction: restrictions?.message)
+    }
+}
+
+private struct TrackDTO: Decodable {
+    struct Link: Decodable { let uri: String? }
+    let uri: String?
+    let linked_from: Link?
+    let name: String
+    let disc_number: Int
+    let track_number: Int
+    let is_playable: Bool?
+    let is_local: Bool?
+    let restrictions: RestrictionDTO?
+
+    var track: Track {
+        let original = linked_from?.uri ?? uri
+        var reason = restrictions?.message
+        if reason == nil {
+            if is_playable == false { reason = "このアカウントでは再生できません" }
+            else if is_local == true || original?.hasPrefix("spotify:track:") != true { reason = "Spotifyの曲URIを取得できません" }
+        }
+        return Track(uri: original, name: name, disc: disc_number, number: track_number, unavailable: reason)
+    }
+}
+
+private struct PlaylistDTO: Decodable {
+    struct Owner: Decodable { let id: String }
+    let id: String
+    let name: String
+    let description: String?
+    let owner: Owner
+    let `public`: Bool?
+    let collaborative: Bool?
+    let snapshot_id: String?
+
+    var playlist: Playlist {
+        Playlist(id: id, name: name, description: description, ownerID: owner.id,
+                 isPublic: `public`, collaborative: collaborative, snapshot: snapshot_id)
+    }
+}
+
+private struct PlaylistItemDTO: Decodable {
+    struct Item: Decodable {
+        let type: String?
+        let uri: String?
+        let is_local: Bool?
+        let linked_from: TrackDTO.Link?
+        let album: AlbumDTO?
+    }
+    let is_local: Bool?
+    let item: Item?
+    let track: Item?
+}
+
+private struct CreatePlaylistDTO: Encodable {
+    let name: String
+    let description: String
+    let `public` = false
+    let collaborative = false
+}
+private struct AppendDTO: Encodable { let uris: [String] }
+private struct RemoveDTO: Encodable {
+    struct Item: Encodable { let uri: String }
+    let items: [Item]
+    let snapshot_id: String
+}
+private struct SnapshotDTO: Decodable { let snapshot_id: String }

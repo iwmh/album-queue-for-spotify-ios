@@ -1,0 +1,467 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		07511EAF01BE909090E27B2C = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = "AlbumQueue.app";
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		8A86D5B9BB263EAB203084E4 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = "AlbumQueueTests.xctest";
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		AE1DA9A5FED3347183F53E00 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = "AlbumQueueUITests.xctest";
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		FBDC4F23F93125BBEEAE800C = {
+			isa = PBXGroup;
+			name = Products;
+			children = (
+				07511EAF01BE909090E27B2C,
+				8A86D5B9BB263EAB203084E4,
+				AE1DA9A5FED3347183F53E00,
+			);
+			sourceTree = "<group>";
+		};
+		CDFD9E32084BBFA43CAB041C = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			path = "Base.xcconfig";
+			sourceTree = "<group>";
+		};
+		7060450467D2D0ACE16A5B7D = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			path = "Local.example.xcconfig";
+			sourceTree = "<group>";
+		};
+		A8967DD2D9401641F07F71EF = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.entitlements;
+			path = "AlbumQueue.entitlements";
+			sourceTree = "<group>";
+		};
+		754164850F38C1ECDAF6B8ED = {
+			isa = PBXGroup;
+			children = (
+				CDFD9E32084BBFA43CAB041C,
+				7060450467D2D0ACE16A5B7D,
+				A8967DD2D9401641F07F71EF,
+			);
+			path = "Configuration";
+			sourceTree = "<group>";
+		};
+		8F9AA67D305EB3EA1848D746 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "AlbumQueue";
+			sourceTree = "<group>";
+		};
+		65482F33A4918E415B701F66 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "AlbumQueueTests";
+			sourceTree = "<group>";
+		};
+		49C43997FAF6462773230301 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "AlbumQueueUITests";
+			sourceTree = "<group>";
+		};
+		B28B7AF69320201D1CF206EB = {
+			isa = PBXGroup;
+			children = (
+				8F9AA67D305EB3EA1848D746,
+				65482F33A4918E415B701F66,
+				49C43997FAF6462773230301,
+				754164850F38C1ECDAF6B8ED,
+				FBDC4F23F93125BBEEAE800C,
+			);
+			sourceTree = "<group>";
+		};
+		EBCC6C248B3D996C24A5C62D = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B28305A14FDF61C88317C87D = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		254993C54CE084249B3C7FC0 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BD289434C1B416F873FCA90D = {
+			isa = XCBuildConfiguration;
+			name = "Debug";
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "Configuration/AlbumQueue.entitlements";
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				INFOPLIST_KEY_CFBundleDisplayName = AlbumQueue;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_FILE = "Configuration/Info.plist";
+			};
+			baseConfigurationReference = CDFD9E32084BBFA43CAB041C;
+		};
+		A71A1EADEDB544FB44940640 = {
+			isa = XCBuildConfiguration;
+			name = "Release";
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "Configuration/AlbumQueue.entitlements";
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				INFOPLIST_KEY_CFBundleDisplayName = AlbumQueue;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_FILE = "Configuration/Info.plist";
+			};
+			baseConfigurationReference = CDFD9E32084BBFA43CAB041C;
+		};
+		CED99F34F5EDAC326C25E863 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BD289434C1B416F873FCA90D,
+				A71A1EADEDB544FB44940640,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		85FD7A9DE502CE881238B480 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CED99F34F5EDAC326C25E863;
+			buildPhases = (
+				EBCC6C248B3D996C24A5C62D,
+				B28305A14FDF61C88317C87D,
+				254993C54CE084249B3C7FC0,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				8F9AA67D305EB3EA1848D746,
+			);
+			name = AlbumQueue;
+			productName = AlbumQueue;
+			productReference = 07511EAF01BE909090E27B2C;
+			productType = "com.apple.product-type.application";
+		};
+		4FCD1AEC892BA6DC46FBD808 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		15FD60F48F684AEB92886E0D = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ADF6F308B9CDDF087EA40F09 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CF576B2C135DE6AA79826524 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 98F54143AB4E86B28C3AFEE0;
+			proxyType = 1;
+			remoteGlobalIDString = 85FD7A9DE502CE881238B480;
+			remoteInfo = AlbumQueue;
+		};
+		B44D484C4AE38F0D08E5FCA5 = {
+			isa = PBXTargetDependency;
+			target = 85FD7A9DE502CE881238B480;
+			targetProxy = CF576B2C135DE6AA79826524;
+		};
+		00552C7FE2EA33D4E623743F = {
+			isa = XCBuildConfiguration;
+			name = "Debug";
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.example.albumqueue.AlbumQueueTests";
+				CODE_SIGN_STYLE = Automatic;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/AlbumQueue.app/AlbumQueue";
+			};
+		};
+		99AE4059EE5F5B170BB77476 = {
+			isa = XCBuildConfiguration;
+			name = "Release";
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.example.albumqueue.AlbumQueueTests";
+				CODE_SIGN_STYLE = Automatic;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/AlbumQueue.app/AlbumQueue";
+			};
+		};
+		00F2D1346827E553CBD3E807 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				00552C7FE2EA33D4E623743F,
+				99AE4059EE5F5B170BB77476,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		385F71830B9D18150F3D061D = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 00F2D1346827E553CBD3E807;
+			buildPhases = (
+				4FCD1AEC892BA6DC46FBD808,
+				15FD60F48F684AEB92886E0D,
+				ADF6F308B9CDDF087EA40F09,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B44D484C4AE38F0D08E5FCA5,
+			);
+			fileSystemSynchronizedGroups = (
+				65482F33A4918E415B701F66,
+			);
+			name = AlbumQueueTests;
+			productName = AlbumQueueTests;
+			productReference = 8A86D5B9BB263EAB203084E4;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		CE72E3748F6C2C43E419AE62 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9DB242111C8C4C58B371C4CC = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A333BF88F8D6750E06006F83 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B40F018A09BED8CB7C3D92B8 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 98F54143AB4E86B28C3AFEE0;
+			proxyType = 1;
+			remoteGlobalIDString = 85FD7A9DE502CE881238B480;
+			remoteInfo = AlbumQueue;
+		};
+		7646043B942625456EFB80AF = {
+			isa = PBXTargetDependency;
+			target = 85FD7A9DE502CE881238B480;
+			targetProxy = B40F018A09BED8CB7C3D92B8;
+		};
+		1805D4C2B2ABAF6ED8C2F66D = {
+			isa = XCBuildConfiguration;
+			name = "Debug";
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.example.albumqueue.AlbumQueueUITests";
+				CODE_SIGN_STYLE = Automatic;
+				TEST_TARGET_NAME = AlbumQueue;
+			};
+		};
+		F0B7C52A761BAA7EC7C797BE = {
+			isa = XCBuildConfiguration;
+			name = "Release";
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.example.albumqueue.AlbumQueueUITests";
+				CODE_SIGN_STYLE = Automatic;
+				TEST_TARGET_NAME = AlbumQueue;
+			};
+		};
+		14963EF5D1341716EF9A45AF = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1805D4C2B2ABAF6ED8C2F66D,
+				F0B7C52A761BAA7EC7C797BE,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E2555631880DD93636A115D4 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 14963EF5D1341716EF9A45AF;
+			buildPhases = (
+				CE72E3748F6C2C43E419AE62,
+				9DB242111C8C4C58B371C4CC,
+				A333BF88F8D6750E06006F83,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				7646043B942625456EFB80AF,
+			);
+			fileSystemSynchronizedGroups = (
+				49C43997FAF6462773230301,
+			);
+			name = AlbumQueueUITests;
+			productName = AlbumQueueUITests;
+			productReference = AE1DA9A5FED3347183F53E00;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		89E1FD6268CC0F221A2BE178 = {
+			isa = XCBuildConfiguration;
+			name = "Debug";
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				ENABLE_TESTABILITY = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				DEBUG_INFORMATION_FORMAT = dwarf;
+			};
+		};
+		E6DE6C99132752C914FEF632 = {
+			isa = XCBuildConfiguration;
+			name = "Release";
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+			};
+		};
+		49EA05A46B1A86EA7E413B43 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				89E1FD6268CC0F221A2BE178,
+				E6DE6C99132752C914FEF632,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		98F54143AB4E86B28C3AFEE0 = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					85FD7A9DE502CE881238B480 = {
+						CreatedOnToolsVersion = 27.0;
+						SystemCapabilities = {
+							com.apple.AssociatedDomains = {
+								enabled = 1;
+							};
+						};
+					};
+					385F71830B9D18150F3D061D = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = 85FD7A9DE502CE881238B480;
+					};
+					E2555631880DD93636A115D4 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = 85FD7A9DE502CE881238B480;
+					};
+				};
+			};
+			buildConfigurationList = 49EA05A46B1A86EA7E413B43;
+			developmentRegion = ja;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				ja,
+				en,
+				Base,
+			);
+			mainGroup = B28B7AF69320201D1CF206EB;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = FBDC4F23F93125BBEEAE800C;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				85FD7A9DE502CE881238B480,
+				385F71830B9D18150F3D061D,
+				E2555631880DD93636A115D4,
+			);
+		};
+	};
+	rootObject = 98F54143AB4E86B28C3AFEE0;
+}

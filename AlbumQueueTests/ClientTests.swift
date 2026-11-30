@@ -1,0 +1,241 @@
+import Foundation
+import Testing
+@testable import AlbumQueue
+
+struct ClientTests {
+    @Test func spotifyPagesTrackOrderAndParsesDevelopmentModeItems() async throws {
+        let transport = ScriptedHTTP([
+            .init("GET", "/v1/albums/a/tracks", body: """
+                {"offset":0,"next":"https://api.spotify.com/v1/albums/a/tracks?offset=1","items":[
+                 {"uri":"spotify:track:a2","name":"終曲","disc_number":2,"track_number":1}]}
+                """),
+            .init("GET", "/v1/albums/a/tracks", offset: "1", body: """
+                {"offset":1,"next":null,"items":[
+                 {"uri":"spotify:track:a1alt","linked_from":{"uri":"spotify:track:a1"},"name":"序曲",
+                  "disc_number":1,"track_number":1,"is_playable":false,"restrictions":{"reason":"market"}}]}
+                """),
+            .init("GET", "/v1/playlists/queue/items", body: """
+                {"offset":0,"next":"https://api.spotify.com/v1/playlists/queue/items?offset=1","items":[
+                  {"item":{"type":"track","uri":"spotify:track:a1","album":{"id":"a","name":"青"}}}]}
+                """),
+            .init("GET", "/v1/playlists/queue/items", offset: "1", body: """
+                {"offset":1,"next":null,"items":[{"item":null},
+                  {"item":{"type":"episode","uri":"spotify:episode:x"}},
+                  {"item":{"type":"track","uri":"spotify:track:b1","album":{"id":"b","name":"白"}}}]}
+                """),
+            .init("GET", "/v1/me/albums", body: """
+                {"offset":0,"next":"https://api.spotify.com/v1/me/albums?offset=1","items":[{"album":{"id":"a","name":"青"}}]}
+                """),
+            .init("GET", "/v1/me/albums", offset: "1", body: """
+                {"offset":1,"next":null,"items":[{"album":{"id":"b","name":"白"}}]}
+                """)
+        ])
+        let client = SpotifyClient(transport: transport, access: AccessFixture())
+        let tracks = try await client.tracks(albumID: "a")
+        #expect(tracks.map(\.disc) == [1, 2])
+        #expect(tracks.first?.uri == "spotify:track:a1")
+        #expect(tracks.first?.unavailable?.contains("地域") == true)
+        let playlist = try await client.playlistItems(id: "queue")
+        #expect(playlist.map { $0.album?.id } == ["a", nil, nil, "b"])
+        #expect(playlist.map(\.uri) == ["spotify:track:a1", nil, "spotify:episode:x", "spotify:track:b1"])
+        #expect(try await client.savedAlbums().map(\.id) == ["a", "b"])
+        #expect(await transport.remaining == 0)
+    }
+
+    @Test func searchUsesDevelopmentModeLimitsAndOnlyFullAlbumsForTagNew() async throws {
+        let transport = ScriptedHTTP([
+            .init("GET", "/v1/search", offset: "0", query: ["type": "album", "limit": "10", "q": "tag:new"], body: """
+                {"albums":{"offset":0,"next":"https://api.spotify.com/v1/search?offset=10","items":[
+                    null,{"id":"a","name":"青","album_type":"album"},{"id":"b","name":"白","album_type":"single"}]}}
+                """),
+            .init("GET", "/v1/search", offset: "1000", query: ["type": "album", "limit": "10", "q": "青 + 楽団"], body: """
+                {"albums":{"offset":1000,"next":"https://api.spotify.com/v1/search?offset=1010","items":[
+                    {"id":"b","name":"白","album_type":"single"}]}}
+                """)
+        ])
+        let api = SpotifyClient(transport: transport, access: AccessFixture())
+        let first = try await api.search("tag:new", offset: 0)
+        #expect(first.items.map(\.id) == ["a"])
+        #expect(first.nextOffset == 10)
+        let last = try await api.search("青 + 楽団", offset: 1000)
+        #expect(last.items.map(\.id) == ["b"])
+        #expect(last.nextOffset == nil)
+    }
+
+    @Test func writeShapesAnd401RetryUseOnlyDedicatedPlaylist() async throws {
+        let transport = ScriptedHTTP([
+            .init("POST", "/v1/me/playlists", body: """
+                {"id":"queue","public":false,"name":"次に聴く","description":"marker","owner":{"id":"owner"},"snapshot_id":"0"}
+                """),
+            .init("POST", "/v1/playlists/queue/items", status: 401, bearer: "initial", body: "{}"),
+            .init("POST", "/v1/playlists/queue/items", bearer: "refreshed", body: #"{"snapshot_id":"1"}"#),
+            .init("DELETE", "/v1/playlists/queue/items", bearer: "refreshed", body: #"{"snapshot_id":"2"}"#)
+        ])
+        let access = AccessFixture()
+        let api = SpotifyClient(transport: transport, access: access)
+        let playlist = try await api.createPlaylist(marker: "marker")
+        #expect(playlist.isPublic == false)
+        try await api.append(["spotify:track:a1"], to: playlist.id)
+        try await api.remove(["spotify:track:a1"], from: playlist.id, snapshot: "1")
+        #expect(await access.rejected == ["initial"])
+        let requests = await transport.requests
+        let create = try bodyOf(requests[0])
+        #expect(create["public"] as? Bool == false)
+        #expect(create["name"] as? String == "次に聴く")
+        #expect(create["description"] as? String == "marker")
+        let add = try bodyOf(requests[1])
+        #expect(add["uris"] as? [String] == ["spotify:track:a1"])
+        #expect(requests[1].httpBody == requests[2].httpBody)
+        let remove = try bodyOf(requests[3])
+        #expect(remove["snapshot_id"] as? String == "1")
+        #expect(remove["items"] as? [[String: String]] == [["uri": "spotify:track:a1"]])
+    }
+
+    @Test func rateLimitsRetryShortDelaysAndWaitForManualRefresh() async throws {
+        let transport = ScriptedHTTP([
+            .init("GET", "/v1/me", status: 429, headers: ["Retry-After": "0"], body: "{}"),
+            .init("GET", "/v1/me", status: 429, body: "{}"),
+            .init("GET", "/v1/me", body: #"{"id":"owner","account_id":"stable"}"#)
+        ])
+        let api = SpotifyClient(transport: transport, access: AccessFixture())
+        await #expect(throws: AppError.self) { try await api.account() }
+        await #expect(throws: AppError.self) { try await api.account() }
+        #expect(await transport.remaining == 1)
+        await api.allowManualRetry()
+        #expect(try await api.account().id == "stable")
+    }
+
+    @Test func refusesPaginationToAnotherOrigin() async throws {
+        let transport = ScriptedHTTP([
+            .init("GET", "/v1/me/albums", body: """
+                {"offset":0,"next":"https://example.com/v1/me/albums?offset=1","items":[]}
+                """)
+        ])
+        let api = SpotifyClient(transport: transport, access: AccessFixture())
+        await #expect(throws: AppError.self) { try await api.savedAlbums() }
+        #expect(await transport.requests.count == 1)
+    }
+
+    @Test func musicBrainzReleaseRelationsAndTrackListDecoding() async throws {
+        let id = "5f8e505e-652d-4f1a-8492-4d71f842e982"
+        let release = "26a1c4bf-5896-440e-bac8-97be98c48d8d"
+        let transport = ScriptedHTTP([
+            .init("GET", "/ws/2/release-group", offset: "0", body: """
+                {"count":2,"release-groups":[{"id":"\(id)","title":"青","first-release-date":"2026-11-29",
+                  "artist-credit":[{"name":"A","joinphrase":" & "},{"name":"B"}]}]}
+                """),
+            .init("GET", "/ws/2/release", offset: "0", query: ["release-group": id], body: """
+                {"release-count":1,"releases":[{"id":"\(release)","title":"青","country":"JP","date":"2026-11-29",
+                   "media":[{"position":1,"track-count":2}],"relations":[
+                    {"url":{"resource":"https://open.spotify.com/intl-ja/album/a?si=example"}},
+                    {"url":{"resource":"https://open.spotify.com/track/ignored"}},
+                    {"url":{"resource":"https://example.com/album/ignored"}}]}]}
+                """),
+            .init("GET", "/ws/2/release/\(release)", query: ["inc": "recordings"], body: """
+                {"id":"\(release)","title":"青","country":"JP","media":[{"position":1,"track-count":2,
+                    "tracks":[{"position":2,"title":"終曲"},{"position":1,"title":"序曲"}]}]}
+                """)
+        ])
+        let agent = "AlbumQueue/1.0 (test@example.org)"
+        let api = MusicBrainzClient(transport: transport, agent: agent)
+        let first = try await api.newReleases(offset: 0)
+        #expect(first.items.first?.artist == "A & B")
+        #expect(first.nextOffset == 1)
+        #expect(try await api.spotifyIDs(groupID: id) == ["a"])
+        let tracks = try await api.tracks(groupID: id)
+        #expect(tracks?.tracks.map(\.name) == ["序曲", "終曲"])
+        let requests = await transport.requests
+        #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "User-Agent") == agent })
+        let search = URLComponents(url: try #require(requests.first?.url), resolvingAgainstBaseURL: false)
+        let query = search?.queryItems?.first(where: { $0.name == "query" })?.value
+        #expect(query?.contains("primarytype:Album AND firstreleasedate:[") == true)
+    }
+
+    @Test func musicBrainzMatchesDirectMultipleAndMissingEditions() async throws {
+        let group = ReleaseGroup(id: "x", title: "青", artist: "アーティスト", date: nil)
+        let api = QueueFixture()
+        let direct = ReleaseMatcher(spotify: api, musicBrainz: Relations(ids: ["a", "absent"]))
+        #expect(try await direct.matches(for: group).map(\.id) == ["a"])
+        let fallback = ReleaseMatcher(spotify: api, musicBrainz: Relations(ids: []))
+        #expect(try await fallback.matches(for: group).map(\.id) == ["a", "deluxe"])
+        let missing = ReleaseGroup(id: "x", title: "赤", artist: "アーティスト", date: nil)
+        #expect(try await fallback.matches(for: missing).isEmpty)
+    }
+
+    private func bodyOf(_ request: URLRequest) throws -> [String: Any] {
+        let data = try #require(request.httpBody)
+        return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+}
+
+private struct Relations: MusicBrainzServing {
+    let ids: [String]
+    func spotifyIDs(groupID: String) async throws -> [String] { ids }
+    func newReleases(offset: Int) async throws -> CatalogPage<ReleaseGroup> { CatalogPage(items: [], nextOffset: nil) }
+    func tracks(groupID: String) async throws -> ReleaseTracks? { nil }
+    func allowManualRetry() async {}
+}
+
+private actor AccessFixture: SpotifyAccess {
+    private var token = "initial"
+    private(set) var rejected: [String] = []
+    func accessToken(rejecting rejected: String?) -> String {
+        if let rejected { self.rejected.append(rejected)
+            token = "refreshed" }
+        return token
+    }
+    func invalidate(rejected: String) throws { Issue.record("Unexpected authentication invalidation") }
+    func allowManualRetry() {}
+}
+
+private actor ScriptedHTTP: HTTPTransport {
+    struct Step: Sendable {
+        let method: String
+        let path: String
+        let offset: String?
+        let query: [String: String]
+        let status: Int
+        let bearer: String?
+        let headers: [String: String]
+        let body: String
+
+        init(_ method: String, _ path: String, offset: String? = nil, query: [String: String] = [:],
+             status: Int = 200, bearer: String? = nil, headers: [String: String] = [:], body: String) {
+            self.method = method
+            self.path = path
+            self.offset = offset
+            self.query = query
+            self.status = status
+            self.bearer = bearer
+            self.headers = headers
+            self.body = body
+        }
+    }
+
+    private var steps: [Step]
+    private(set) var requests: [URLRequest] = []
+    var remaining: Int { steps.count }
+
+    init(_ steps: [Step]) { self.steps = steps }
+
+    func send(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        let url = try #require(request.url)
+        let step = try #require(steps.first)
+        steps.removeFirst()
+        requests.append(request)
+        #expect(request.httpMethod == step.method)
+        #expect(url.path == step.path)
+        let parameters = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        if let offset = step.offset {
+            #expect(parameters?.first(where: { $0.name == "offset" })?.value == offset)
+        }
+        for (name, value) in step.query {
+            #expect(parameters?.first(where: { $0.name == name })?.value == value)
+        }
+        if let token = step.bearer {
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(token)")
+        }
+        let response = try #require(HTTPURLResponse(url: url, statusCode: step.status, httpVersion: nil, headerFields: step.headers))
+        return (Data(step.body.utf8), response)
+    }
+}

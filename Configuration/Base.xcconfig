@@ -1,0 +1,7 @@
+PRODUCT_BUNDLE_IDENTIFIER = com.example.albumqueue
+DEVELOPMENT_TEAM =
+SPOTIFY_CLIENT_ID =
+SPOTIFY_REDIRECT_HOST = auth.example.com
+SPOTIFY_REDIRECT_PATH = /spotify/callback
+MUSICBRAINZ_CONTACT = owner@example.com
+#include? "Local.xcconfig"

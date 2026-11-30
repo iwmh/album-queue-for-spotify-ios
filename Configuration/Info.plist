@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>SpotifyClientID</key>
+    <string>$(SPOTIFY_CLIENT_ID)</string>
+    <key>SpotifyRedirectHost</key>
+    <string>$(SPOTIFY_REDIRECT_HOST)</string>
+    <key>SpotifyRedirectPath</key>
+    <string>$(SPOTIFY_REDIRECT_PATH)</string>
+    <key>MusicBrainzContact</key>
+    <string>$(MUSICBRAINZ_CONTACT)</string>
+</dict>
+</plist>

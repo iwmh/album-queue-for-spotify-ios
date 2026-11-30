@@ -1,0 +1,103 @@
+# AlbumQueue
+
+AlbumQueueは、気になるアルバムをSpotifyの非公開プレイリスト「次に聴く」にまとめる個人用iPhoneアプリです。SpotifyとMusicBrainzの新譜、Spotifyの保存済みアルバムから選べます。プレイリストをSpotifyで開き、シャッフルをオフにして先頭から再生します。気に入った曲はSpotifyの標準操作でお気に入りのプレイリストに追加できます。
+
+## 開発環境
+
+| 項目 | 2026-11-30に参照したAppleの正式版 | ビルド・検証に使用したMac |
+| --- | --- | --- |
+| Xcode | 27.2 | 27.0（27A266a） |
+| iOS SDK | 27.2 | 27.0 |
+| Swiftコンパイラ | 6.4 | Apple Swift 6.4（swiftlang-6.4.0.34.1） |
+
+最低対応はiOS 27.0、言語モードはSwift 6です。外部パッケージは不要です。[AppleのXcode対応表](https://developer.apple.com/xcode/system-requirements/)
+
+```sh
+xcodebuild -version
+xcrun swift --version
+xcrun --sdk iphoneos --show-sdk-version
+open AlbumQueue.xcodeproj
+```
+
+## Spotifyの開発者設定
+
+1. Spotify Premiumが有効な本人アカウントで [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) を開き、Web APIを利用するDevelopment Modeアプリを設定します。所有者のPremiumを維持してください。
+2. Redirect URIに、用意したHTTPSドメインとコールバックパスを登録します。例は `https://auth.example.com/spotify/callback` です。ホスト、パス、大文字小文字、末尾スラッシュをアプリ設定と一致させます。
+3. Dashboardの **User Management** でアクセスを許可するアカウントを確認し、利用者を許可リストに追加します。このアプリの利用者は本人1名です。Spotifyの利用許可とTestFlightの招待は別々に設定します。
+4. SpotifyのClient IDを控えます。Authorization Code with PKCEを使うため、Client Secretは不要です。
+
+要求する権限は `user-library-read`、`playlist-read-private`、`playlist-modify-private` です。`GET /me` の `account_id` をローカルの接続先に使い、プレイリストの所有者確認にはSpotifyのユーザーIDを使います。個人プロフィールのメールアドレスや購読情報は使用しません。リフレッシュトークンの失効時はアプリから再ログインします。[Development Mode](https://developer.spotify.com/documentation/web-api/concepts/quota-modes) · [Web API移行ガイド](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide) · [SpotifyアカウントID](https://developer.spotify.com/documentation/web-api/references/changes/may-2026) · [PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow) · [トークンの有効期限](https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration)
+
+## ローカル設定と署名
+
+プロジェクト直下で設定例をコピーします。
+
+```sh
+cp Configuration/Local.example.xcconfig Configuration/Local.xcconfig
+```
+
+`Configuration/Local.xcconfig` を実際の値に置き換えます。
+
+```ini
+PRODUCT_BUNDLE_IDENTIFIER = com.yourname.albumqueue
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+SPOTIFY_CLIENT_ID = YOUR_SPOTIFY_CLIENT_ID
+SPOTIFY_REDIRECT_HOST = auth.example.com
+SPOTIFY_REDIRECT_PATH = /spotify/callback
+MUSICBRAINZ_CONTACT = you@example.com
+```
+
+- `SPOTIFY_REDIRECT_HOST` はHTTPSドメイン名を指定します。`SPOTIFY_REDIRECT_PATH` を含めてDashboardで登録したURLを組み立てます。
+- `MUSICBRAINZ_CONTACT` に到達可能なメールアドレスを設定します。アプリは `AlbumQueue/<バージョン> (<連絡先>)` をUser-Agentとして送り、連絡先が未設定の場合はMusicBrainzへの要求を停止します。要求の開始は1秒以上空けます。[MusicBrainz APIの呼び出し頻度](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting)
+- Apple Developer Programのチームで固有のBundle IDを登録し、Associated Domainsを有効にします。Xcodeの **AlbumQueue → Signing & Capabilities** で自動署名とチームを確認します。端末向けターゲットのエンタイトルメントは `Configuration/AlbumQueue.entitlements` です。
+- ローカル設定、プロビジョニングプロファイル、署名鍵はGit管理対象から除外しています。
+
+## HTTPSコールバックとAASA
+
+1. `Hosting/.well-known/apple-app-site-association` の `YOUR_TEAM_ID.com.yourname.albumqueue` を署名済みアプリのApplication Identifierに置き換えます。通常は `<Team ID>.<Bundle ID>` です。
+2. 指定したドメインの `/.well-known/apple-app-site-association` で拡張子を付けずにホストします。HTTPSでリダイレクトなしの `200` を返し、`Content-Type` を `application/json` にします。
+3. コールバックパスに `Hosting/spotify/callback/index.html` を配置し、設定したパスで直接応答するよう静的ホストを設定します。このページはブラウザ向けの案内です。OAuthのクエリを受け渡すスクリプトや外部リソースは不要です。
+4. 下記コマンドのホスト名を実際の値に置き換え、オリジンとApple CDNからAASAを取得できることを確認します。AASAの変更後、Apple CDNへの反映を待って実機にアプリを再インストールします。
+5. Xcodeで接続したiPhoneを選び、アプリを実行します。初回起動時に **Spotifyにログイン** を押し、認証後にアプリへ戻って新譜が表示されることを確認します。アカウント名は **アカウント** で確認できます。
+
+```sh
+curl -i https://auth.example.com/.well-known/apple-app-site-association
+curl -i https://app-site-association.cdn-apple.com/a/v1/auth.example.com
+```
+
+アプリとAASAは `webcredentials` でコールバックのホストを関連付けます。パスは `ASWebAuthenticationSession.Callback.https(host:path:)` で照合します。[AppleのHTTPSコールバック](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession/callback/https(host:path:)) · [Associated Domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
+
+## 使い方と更新の復旧
+
+- 初回起動時はSpotifyへのログイン画面が表示されます。先にMusicBrainzを見たい場合は **MusicBrainzの新譜を見る** を選びます。後からアカウント画面でSpotifyにログインできます。
+- **新譜**でSpotifyまたはMusicBrainzを選択します。Spotifyでは作品名・アーティスト名で検索でき、MusicBrainzでは各版のSpotifyリンクを優先して照合します。複数候補ではタイトル、発売日、曲数から版を選びます。MusicBrainz一覧はSpotifyへのログイン前でも表示できます。
+- **次に聴く**ではSpotify上の曲順に沿ってアルバムを表示します。「聴き終えた」を選ぶと、その範囲の曲を専用プレイリストから外します。Spotifyで「次に聴く」をすでに作っている場合や再インストール後は、最初に「既存のプレイリストに再接続」で本人所有の非公開リストを選べます。
+- **ライブラリ**はタブを表示し直すか、下に引くか、更新ボタンを押すとSpotify側の保存済みアルバムを読み直します。
+- 操作が中断したら「次に聴く」の更新を押します。アプリはSpotifyの曲順と一時保存した更新内容を照合し、分割送信の続きから復旧します。外部編集を検出したときはSpotifyで内容を確認し、必要なら保留中の更新を破棄できます。作成結果が不明なときは、Spotifyで一覧を確認してから再接続または保留解除を選びます。
+- Spotify Web APIには条件付きの追加や、同一URIの特定位置だけを削除するための引数がありません。アプリ内で書き込みを直列化し、前後の曲順とスナップショットを照合します。更新直前にSpotifyの別クライアントで同じプレイリストが編集された場合、競合を完全に防ぐことはできません。
+
+Spotifyの曲・作品情報は対応するSpotifyのページを開けます。Spotifyのロゴ素材は公式配布版を使用しています。[Spotifyのデザインガイド](https://developer.spotify.com/documentation/design) · [プレイリスト項目の追加](https://developer.spotify.com/documentation/web-api/reference/add-items-to-playlist) · [プレイリスト項目の削除](https://developer.spotify.com/documentation/web-api/reference/remove-items-playlist)
+
+## 自動テスト
+
+XcodeでiOS 27以降のiPhoneシミュレータを選び、**Product → Test** を実行します。CLIの場合は対象の端末名を置き換えます。
+
+```sh
+xcodebuild -project AlbumQueue.xcodeproj -scheme AlbumQueue \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0' \
+  -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
+```
+
+- Swift Testingは、ページング、ディスクをまたぐ曲順、100曲単位の更新、重複、削除、応答を失ったときの再開、URI競合、再生制限、HTTP 401・429、MusicBrainzの照合を検証します。
+- XCUITestはfixtureで、初回のSpotifyログイン導線、ログイン前のMusicBrainz閲覧、ライブラリと新譜からの追加、聴き終えた作品の削除を検証します。XcodeのDebug実行でも起動引数 `-fixture` で同じデータを確認できます。
+
+## 実機での確認とTestFlight
+
+1. 実機のSpotifyアプリに同じ日本のSpotifyアカウントでログインします。AlbumQueueのライブラリからA、新譜検索からBを追加し、Spotifyの専用プレイリストでAの最終曲の直後がBの1曲目になっていることを確認します。
+2. SpotifyでAの曲をお気に入りプレイリストに追加します。AlbumQueueでAを「聴き終えた」にして、専用リストがBだけになり、お気に入りの曲と保存済みAが残ることを確認します。アプリを再起動し、Aをもう一度追加します。
+3. MusicBrainzで一意、複数版、未確認になる例を試します。SpotifyとMusicBrainzを切り替えて片方の取得エラーがもう一方の閲覧を妨げないことを確認します。
+4. [App Store Connect](https://appstoreconnect.apple.com/) の **Apps** でBundle IDが一致するアプリレコードを作成します。Xcodeで **Any iOS Device (arm64)** を選び、**Product → Archive** を実行します。
+5. Organizerでアーカイブを選び **Distribute App** に進みます。内部テスト専用なら **TestFlight Internal Only** を選び、署名とビルドを確認してアップロードします。App Store Connectでビルドの処理と、表示された場合は輸出コンプライアンスの入力を完了します。
+6. App Store Connectの **TestFlight → Internal Testing** で内部グループを作り、ビルドと本人のApp Store Connectユーザーを追加します。iPhoneのTestFlightで招待を開き、ビルドをインストールします。TestFlightビルドの有効期間は90日です。次回はビルド番号を上げてArchiveします。[内部テスターの追加](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/)
+
+実機認証、Spotify上の再生とお気に入り操作、日本アカウントでの実際の候補照合、署名済みアーカイブとTestFlightは、本人の設定と端末で確認する項目です。
