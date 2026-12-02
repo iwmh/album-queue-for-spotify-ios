@@ -64,8 +64,8 @@ struct Playlist: Hashable, Identifiable, Sendable {
 
     var spotifyURL: URL { URL(string: "https://open.spotify.com/playlist")!.appendingPathComponent(id) }
 
-    func isPrivateAndOwned(by account: SpotifyAccount) -> Bool {
-        ownerID == account.userID && isPublic == false && collaborative != true
+    func isOwned(by account: SpotifyAccount) -> Bool {
+        ownerID == account.userID
     }
 }
 
@@ -124,7 +124,7 @@ enum AppError: LocalizedError, Sendable {
         case .forbidden:
             "Spotifyがアクセスを拒否しました。開発者アプリ所有者のPremium、利用者の許可リスト、アプリに許可した権限を確認してください。"
         case .playlistIneligible:
-            "本人所有の非公開・非共同編集プレイリストを選んでください。Spotifyの公開設定も確認してください。"
+            "ログイン中のSpotifyアカウントが所有するプレイリストを選んでください。"
         case .notFound:
             "Spotifyで対象が見つかりませんでした。"
         case .rateLimited(let date):

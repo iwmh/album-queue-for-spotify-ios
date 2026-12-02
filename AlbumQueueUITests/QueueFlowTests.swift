@@ -30,6 +30,35 @@ final class QueueFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testPublicPlaylistCanBeSelectedAndUsed() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture", "-fixture-public-playlist", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launch()
+
+        let queueTab = app.tabBars.buttons["次に聴く"]
+        XCTAssertTrue(queueTab.waitForExistence(timeout: 10))
+        queueTab.tap()
+        let reconnect = app.buttons["既存のプレイリストに再接続"]
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 8))
+        reconnect.tap()
+        let playlist = app.buttons["公開プレイリスト"]
+        XCTAssertTrue(playlist.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.descendants(matching: .any)["Spotifyで公開設定を確認"].firstMatch.exists)
+        playlist.tap()
+        let connect = app.buttons["接続"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        connect.tap()
+        let change = app.buttons["接続先のプレイリストを変更"]
+        XCTAssertTrue(change.waitForExistence(timeout: 8))
+
+        app.tabBars.buttons["ライブラリ"].tap()
+        add("saveda", in: app)
+        queueTab.tap()
+        XCTAssertTrue(app.buttons["finish-saveda"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
     private func add(_ album: String, in app: XCUIApplication) {
         let row = app.descendants(matching: .any)["album-\(album)"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 8))

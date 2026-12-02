@@ -1,6 +1,6 @@
 # AlbumQueue
 
-AlbumQueueは、気になるアルバムをSpotifyの非公開プレイリスト「次に聴く」にまとめる個人用iPhoneアプリです。SpotifyとMusicBrainzの新譜、Spotifyの保存済みアルバムから選べます。プレイリストをSpotifyで開き、シャッフルをオフにして先頭から再生します。気に入った曲はSpotifyの標準操作でお気に入りのプレイリストに追加できます。
+AlbumQueueは、気になるアルバムを自分が所有するSpotifyプレイリストにまとめる個人用iPhoneアプリです。SpotifyとMusicBrainzの新譜、Spotifyの保存済みアルバムから選べます。プレイリストをSpotifyで開き、シャッフルをオフにして先頭から再生します。気に入った曲はSpotifyの標準操作でお気に入りのプレイリストに追加できます。
 
 ## 開発環境
 
@@ -26,7 +26,7 @@ open AlbumQueue.xcodeproj
 3. Dashboardの **User Management** でアクセスを許可するアカウントを確認し、利用者を許可リストに追加します。このアプリの利用者は本人1名です。Spotifyの利用許可とTestFlightの招待は別々に設定します。
 4. SpotifyのClient IDを控えます。Authorization Code with PKCEを使うため、Client Secretは不要です。
 
-要求する権限は `user-library-read`、`playlist-read-private`、`playlist-modify-private` です。`GET /me` の `account_id` をローカルの接続先に使い、プレイリストの所有者確認にはSpotifyのユーザーIDを使います。個人プロフィールのメールアドレスや購読情報は使用しません。リフレッシュトークンの失効時はアプリから再ログインします。[Development Mode](https://developer.spotify.com/documentation/web-api/concepts/quota-modes) · [Web API移行ガイド](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide) · [SpotifyアカウントID](https://developer.spotify.com/documentation/web-api/references/changes/may-2026) · [PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow) · [トークンの有効期限](https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration)
+要求する権限は `user-library-read`、`playlist-read-private`、`playlist-read-collaborative`、`playlist-modify-private`、`playlist-modify-public` です。旧版から更新した場合は、プレイリストに必要な権限を許可するため一度Spotifyに再ログインします。`GET /me` の `account_id` をローカルの接続先に使い、プレイリストの所有者確認にはSpotifyのユーザーIDを使います。個人プロフィールのメールアドレスや購読情報は使用しません。リフレッシュトークンの失効時はアプリから再ログインします。[Development Mode](https://developer.spotify.com/documentation/web-api/concepts/quota-modes) · [Web API移行ガイド](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide) · [SpotifyアカウントID](https://developer.spotify.com/documentation/web-api/references/changes/may-2026) · [PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow) · [トークンの有効期限](https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration)
 
 ## ローカル設定と署名
 
@@ -71,7 +71,7 @@ curl -i https://app-site-association.cdn-apple.com/a/v1/auth.example.com
 
 - 初回起動時はSpotifyへのログイン画面が表示されます。先にMusicBrainzを見たい場合は **MusicBrainzの新譜を見る** を選びます。後からアカウント画面でSpotifyにログインできます。
 - **新譜**でSpotifyまたはMusicBrainzを選択します。Spotifyでは作品名・アーティスト名で検索でき、MusicBrainzでは各版のSpotifyリンクを優先して照合します。複数候補ではタイトル、発売日、曲数から版を選びます。MusicBrainz一覧はSpotifyへのログイン前でも表示できます。
-- **次に聴く**ではSpotify上の曲順に沿ってアルバムを表示します。「聴き終えた」を選ぶと、その範囲の曲を専用プレイリストから外します。Spotifyで「次に聴く」をすでに作っている場合や再インストール後は、最初に「既存のプレイリストに再接続」で本人所有の非公開リストを選べます。
+- **次に聴く**ではSpotify上の曲順に沿ってアルバムを表示します。「聴き終えた」を選ぶと、その範囲の曲を接続先プレイリストから外します。「既存のプレイリストに再接続」または「接続先のプレイリストを変更」を開くと、本人所有の公開・非公開プレイリストから選べます。接続先がない状態で初めてアルバムを追加すると、Spotifyに専用プレイリスト「次に聴く」を作成します。
 - **ライブラリ**はタブを表示し直すか、下に引くか、更新ボタンを押すとSpotify側の保存済みアルバムを読み直します。
 - 操作が中断したら「次に聴く」の更新を押します。アプリはSpotifyの曲順と一時保存した更新内容を照合し、分割送信の続きから復旧します。外部編集を検出したときはSpotifyで内容を確認し、必要なら保留中の更新を破棄できます。作成結果が不明なときは、Spotifyで一覧を確認してから再接続または保留解除を選びます。
 - Spotify Web APIには条件付きの追加や、同一URIの特定位置だけを削除するための引数がありません。アプリ内で書き込みを直列化し、前後の曲順とスナップショットを照合します。更新直前にSpotifyの別クライアントで同じプレイリストが編集された場合、競合を完全に防ぐことはできません。

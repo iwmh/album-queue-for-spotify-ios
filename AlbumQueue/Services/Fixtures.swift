@@ -9,11 +9,15 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn {
     static let profile = SpotifyAccount(id: "fixtureAccount", userID: "fixtureUser", name: "テストアカウント")
 
     private var connected: Bool
+    private var hasPublicPlaylist: Bool
     private var description: String?
     private var items: [PlaylistItem] = []
     private var version = 0
 
-    init(connected: Bool = true) { self.connected = connected }
+    init(connected: Bool = true, hasPublicPlaylist: Bool = false) {
+        self.connected = connected
+        self.hasPublicPlaylist = hasPublicPlaylist
+    }
 
     func signIn() async throws -> Bool {
         connected = true
@@ -49,11 +53,11 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn {
         }
     }
 
-    func playlists() -> [Playlist] { description == nil ? [] : [currentPlaylist] }
+    func playlists() -> [Playlist] { hasPublicPlaylist || description != nil ? [currentPlaylist] : [] }
 
     func playlist(id: String) throws -> Playlist {
-        guard description != nil, id == currentPlaylist.id else { throw AppError.notFound }
-        return currentPlaylist
+        guard let playlist = playlists().first, id == playlist.id else { throw AppError.notFound }
+        return playlist
     }
 
     func playlistItems(id: String) throws -> [PlaylistItem] {
@@ -63,6 +67,7 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn {
 
     func createPlaylist(marker: String) -> Playlist {
         description = marker
+        hasPublicPlaylist = false
         return currentPlaylist
     }
 
@@ -84,8 +89,9 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn {
     func allowManualRetry() {}
 
     private var currentPlaylist: Playlist {
-        Playlist(id: "fixturePlaylist", name: "次に聴く", description: description, ownerID: Self.profile.userID,
-                 isPublic: false, collaborative: false, snapshot: "\(version)")
+        Playlist(id: "fixturePlaylist", name: hasPublicPlaylist ? "公開プレイリスト" : "次に聴く",
+                 description: description, ownerID: Self.profile.userID, isPublic: hasPublicPlaylist,
+                 collaborative: false, snapshot: "\(version)")
     }
 }
 

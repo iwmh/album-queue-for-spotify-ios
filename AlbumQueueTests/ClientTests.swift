@@ -105,6 +105,28 @@ struct ClientTests {
         #expect(try await api.account().id == "stable")
     }
 
+    @Test func spotifyCredentialsRequireAndPreservePublicPlaylistAccess() async throws {
+        let scopes = "user-library-read playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public"
+        let transport = ScriptedHTTP([
+            .init("POST", "/api/token", body: #"{"access_token":"limited","refresh_token":"refresh","expires_in":3600,"scope":"user-library-read playlist-read-private playlist-modify-private"}"#),
+            .init("POST", "/api/token", body: #"{"access_token":"initial","refresh_token":"refresh","expires_in":1,"scope":"\#(scopes)"}"#),
+            .init("POST", "/api/token", body: #"{"access_token":"refreshed","expires_in":3600}"#)
+        ])
+        let service = "AlbumQueueTests." + UUID().uuidString
+        let credentials = SpotifyCredentials(clientID: "fixture", transport: transport, service: service)
+        let redirect = URL(string: "https://auth.example.com/spotify/callback")!
+
+        await #expect(throws: AppError.self) {
+            try await credentials.exchange(code: "code", verifier: "verifier", redirect: redirect)
+        }
+        try await credentials.exchange(code: "code", verifier: "verifier", redirect: redirect)
+        let relaunched = SpotifyCredentials(clientID: "fixture", transport: transport, service: service)
+        #expect(try await relaunched.accessToken(rejecting: nil) == "refreshed")
+        #expect(try await relaunched.accessToken(rejecting: nil) == "refreshed")
+        try await relaunched.clear()
+        #expect(await transport.remaining == 0)
+    }
+
     @Test func refusesPaginationToAnotherOrigin() async throws {
         let transport = ScriptedHTTP([
             .init("GET", "/v1/me/albums", body: """

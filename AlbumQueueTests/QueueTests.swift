@@ -72,9 +72,42 @@ struct QueueTests {
         await #expect(throws: AppError.self) { try await queue.add(QueueFixture.a, account: QueueFixture.account) }
         #expect(await api.creationCount == 1)
         let options = try await queue.reconnectOptions(account: QueueFixture.account)
-        #expect(options.map(\.id) == ["unrelated"])
+        #expect(options.map(\.id) == ["unrelated", "public", "unknown", "shared"])
         let reconnected = try await queue.reconnect(to: "unrelated", account: QueueFixture.account)
         #expect(reconnected.playlist.id == "unrelated")
+    }
+
+    @Test func ownedPlaylistCanBeEditedRegardlessOfVisibility() async throws {
+        let api = QueueFixture()
+        let account = QueueFixture.account
+        let file = temporaryJournal()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let queue = QueueCoordinator(api: api, file: file)
+        let playlist = try await api.createPlaylist(marker: "fixture")
+        await api.setDedicatedPublicFlag(true)
+        await #expect {
+            try await queue.reconnect(to: "foreign", account: account)
+        } throws: {
+            if case AppError.playlistIneligible = $0 { return true }
+            return false
+        }
+
+        let connected = try await queue.reconnect(to: playlist.id, account: account)
+        #expect(connected.playlist.id == playlist.id)
+        #expect(connected.playlist.isPublic == true)
+        #expect(await api.appendCounts.isEmpty)
+        let relaunched = QueueCoordinator(api: api, file: file)
+        #expect(try await relaunched.refresh(account: account).state?.playlist.id == playlist.id)
+        #expect(try await relaunched.add(QueueFixture.b, account: account) == .added)
+
+        let withAlbum = try await relaunched.refresh(account: account)
+        try await relaunched.finish(try #require(withAlbum.state?.groups.first), account: account)
+        #expect(await api.removalCounts == [2])
+
+        await api.setDedicatedPublicFlag(false)
+        #expect(try await relaunched.add(QueueFixture.b, account: account) == .added)
+        await api.setDedicatedPublicFlag(nil)
+        #expect(try await relaunched.refresh(account: account).state?.playlist.id == playlist.id)
     }
 
     @Test func unconfirmedCreationCanBeClearedAfterServerCheck() async throws {
@@ -151,6 +184,7 @@ actor QueueFixture: SpotifyServing {
     }
 
     private var marker: String?
+    private var dedicatedPublicFlag: Bool? = false
     private var version = 0
     private var items: [PlaylistItem] = []
     private var appendFailure: (Int, Bool)?
@@ -167,6 +201,7 @@ actor QueueFixture: SpotifyServing {
     func loseNextCreateResponse(applies: Bool) { createFailure = applies }
     func loseNextRemovalResponse() { removeFailure = true }
     func restrictNextAlbum() { restricted = true }
+    func setDedicatedPublicFlag(_ isPublic: Bool?) { dedicatedPublicFlag = isPublic }
     func addOutside(uri: String, album: Album) {
         items.append(PlaylistItem(uri: uri, alternateURI: nil, album: album))
         version += 1
@@ -191,8 +226,8 @@ actor QueueFixture: SpotifyServing {
     }
 
     func playlists() -> [Playlist] {
-        (marker == nil ? [] : [playlistObject("dedicated", marker: marker)]) + [
-            playlistObject("unrelated"), playlistObject("public", privatePlaylist: false),
+        (marker == nil ? [] : [playlistObject("dedicated", marker: marker, isPublic: dedicatedPublicFlag)]) + [
+            playlistObject("unrelated"), playlistObject("public", isPublic: true), playlistObject("unknown", isPublic: nil),
             playlistObject("foreign", ownerID: "anotherUser"), playlistObject("shared", collaborative: true)
         ]
     }
@@ -244,9 +279,9 @@ actor QueueFixture: SpotifyServing {
     }
     func allowManualRetry() {}
 
-    private func playlistObject(_ id: String, marker: String? = nil, privatePlaylist: Bool = true,
+    private func playlistObject(_ id: String, marker: String? = nil, isPublic: Bool? = false,
                                 ownerID: String = account.userID, collaborative: Bool = false) -> Playlist {
         Playlist(id: id, name: "次に聴く", description: marker, ownerID: ownerID,
-                 isPublic: !privatePlaylist, collaborative: collaborative, snapshot: String(version))
+                 isPublic: isPublic, collaborative: collaborative, snapshot: String(version))
     }
 }

@@ -34,7 +34,8 @@ final class AppState {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("-fixture") {
-            let fixture = FixtureSpotify(connected: !arguments.contains("-fixture-signed-out"))
+            let fixture = FixtureSpotify(connected: !arguments.contains("-fixture-signed-out"),
+                                         hasPublicPlaylist: arguments.contains("-fixture-public-playlist"))
             return AppState(spotify: fixture, musicBrainz: FixtureMusicBrainz(), signingIn: fixture,
                             queue: QueueCoordinator(api: fixture, file: nil))
         }

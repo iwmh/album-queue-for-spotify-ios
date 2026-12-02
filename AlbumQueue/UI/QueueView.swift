@@ -82,6 +82,10 @@ struct QueueView: View {
             Link(destination: playlist.playlist.spotifyURL) {
                 Label("Spotifyでプレイリストを開く", systemImage: "arrow.up.right")
             }
+            Button("接続先のプレイリストを変更") { reconnect = true }
+                .disabled(state.queueBusy || state.accountBusy || pending)
+        } header: {
+            Text(playlist.playlist.name)
         } footer: {
             Text("Spotifyでシャッフルをオフにし、先頭から再生すると曲順どおりに聴けます。")
         }
@@ -126,16 +130,12 @@ private struct ReconnectView: View {
                 LoadFailure(message: error) { Task { await load(manual: true) } }
             } else if let playlists {
                 if playlists.isEmpty {
-                    Text("本人所有の非公開プレイリストが見つかりませんでした。").foregroundStyle(.secondary)
+                    Text("ログイン中のSpotifyアカウントが所有するプレイリストが見つかりませんでした。")
+                        .foregroundStyle(.secondary)
                 }
                 ForEach(playlists) { playlist in
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(playlist.name).font(.headline)
-                        Link("Spotifyで内容を確認", destination: playlist.spotifyURL)
-                        Button("このプレイリストに接続") { selected = playlist }
-                            .disabled(state.queueBusy)
-                    }
-                    .buttonStyle(.borderless)
+                    Button(playlist.name) { selected = playlist }
+                        .disabled(state.queueBusy)
                 }
             } else {
                 ProgressView("プレイリストを読み込み中")

@@ -52,7 +52,8 @@ actor QueueCoordinator {
             return QueueStatus(state: nil, operation: operation, recoveryMessage: message)
         }
         do {
-            return QueueStatus(state: try await stableState(id, account: account), operation: operation, recoveryMessage: message)
+            let state = try await stableState(id, account: account)
+            return QueueStatus(state: state, operation: operation, recoveryMessage: message)
         } catch AppError.notFound where operation == nil {
             record.playlistID = nil
             try save(record, account)
@@ -68,7 +69,7 @@ actor QueueCoordinator {
     }
 
     func reconnectOptions(account: SpotifyAccount) async throws -> [Playlist] {
-        try await api.playlists().filter { $0.isPrivateAndOwned(by: account) }
+        try await api.playlists().filter { $0.isOwned(by: account) }
     }
 
     func reconnect(to id: String, account: SpotifyAccount) async throws -> PlaylistState {
@@ -197,7 +198,7 @@ actor QueueCoordinator {
     }
 
     private func validate(_ playlist: Playlist, account: SpotifyAccount) throws -> String {
-        guard playlist.isPrivateAndOwned(by: account) else {
+        guard playlist.isOwned(by: account) else {
             throw AppError.playlistIneligible
         }
         guard let snapshot = playlist.snapshot, !snapshot.isEmpty else { throw AppError.invalidResponse }
@@ -250,7 +251,9 @@ actor QueueCoordinator {
     }
 
     private func matchingPlaylists(marker: String, account: SpotifyAccount) async throws -> [Playlist] {
-        try await api.playlists().filter { $0.description == marker && $0.isPrivateAndOwned(by: account) }
+        try await api.playlists().filter {
+            $0.description == marker && $0.isOwned(by: account)
+        }
     }
 
     private func resumeChange(_ record: inout QueueRecord, account: SpotifyAccount) async throws -> PlaylistState {

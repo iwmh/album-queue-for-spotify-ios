@@ -64,7 +64,7 @@ final class SpotifyAuthorization: SpotifySigningIn {
             .init(name: "code_challenge_method", value: "S256"),
             .init(name: "code_challenge", value: challenge),
             .init(name: "state", value: state),
-            .init(name: "scope", value: "user-library-read playlist-read-private playlist-modify-private")
+            .init(name: "scope", value: SpotifyCredentials.scopes.joined(separator: " "))
         ]
 
         let presentation = AuthenticationWindow(window)
@@ -139,6 +139,9 @@ private final class AuthenticationWindow: NSObject, ASWebAuthenticationPresentat
 }
 
 actor SpotifyCredentials: SpotifyAccess {
+    static let scopes = ["user-library-read", "playlist-read-private", "playlist-read-collaborative",
+                         "playlist-modify-private", "playlist-modify-public"]
+
     private let clientID: String
     private let transport: any HTTPTransport
     private let storage: KeychainTokens
@@ -160,7 +163,9 @@ actor SpotifyCredentials: SpotifyAccess {
             current = try storage.load()
             loaded = true
         }
-        guard let current else { throw AppError.signInRequired }
+        // Older token records predate public playlist access and require a new authorization.
+        guard let current, let scopes = current.scopes, scopes.isSuperset(of: Self.scopes)
+        else { throw AppError.signInRequired }
         if current.expiration.timeIntervalSinceNow > 30 && current.accessToken != rejected {
             return current.accessToken
         }
@@ -188,7 +193,11 @@ actor SpotifyCredentials: SpotifyAccess {
         ])
         guard generation == self.generation else { throw CancellationError() }
         guard let refreshToken = response.refresh_token else { throw AppError.invalidResponse }
-        try persist(response, refreshToken: refreshToken)
+        let scopes = response.grantedScopes ?? Set(Self.scopes)
+        guard scopes.isSuperset(of: Self.scopes) else {
+            throw AppError.authorization("Spotifyでプレイリストの読み取りと編集を許可してから、もう一度ログインしてください。")
+        }
+        try persist(response, refreshToken: refreshToken, scopes: scopes)
         self.generation += 1
         refresh?.cancel()
         refresh = nil
@@ -207,7 +216,9 @@ actor SpotifyCredentials: SpotifyAccess {
         do {
             let response = try await request([("grant_type", "refresh_token"), ("refresh_token", old.refreshToken)])
             guard generation == self.generation else { throw CancellationError() }
-            try persist(response, refreshToken: response.refresh_token ?? old.refreshToken)
+            let scopes = response.grantedScopes ?? old.scopes ?? []
+            guard scopes.isSuperset(of: Self.scopes) else { throw AppError.signInRequired }
+            try persist(response, refreshToken: response.refresh_token ?? old.refreshToken, scopes: scopes)
             return response.access_token
         } catch OAuthError.invalidGrant {
             guard generation == self.generation else { throw CancellationError() }
@@ -216,11 +227,11 @@ actor SpotifyCredentials: SpotifyAccess {
         }
     }
 
-    private func persist(_ response: OAuthResponse, refreshToken: String) throws {
+    private func persist(_ response: OAuthResponse, refreshToken: String, scopes: Set<String>) throws {
         guard !response.access_token.isEmpty, !refreshToken.isEmpty, response.expires_in > 0
         else { throw AppError.invalidResponse }
         let tokens = OAuthTokens(accessToken: response.access_token, refreshToken: refreshToken,
-                                 expiration: .now.addingTimeInterval(response.expires_in))
+                                 expiration: .now.addingTimeInterval(response.expires_in), scopes: scopes)
         try storage.save(tokens)
         current = tokens
         loaded = true
@@ -269,11 +280,17 @@ private struct OAuthResponse: Decodable {
     let access_token: String
     let refresh_token: String?
     let expires_in: TimeInterval
+    let scope: String?
+
+    var grantedScopes: Set<String>? {
+        scope.map { Set($0.split(separator: " ").map(String.init)) }
+    }
 }
 private struct OAuthTokens: Codable {
     let accessToken: String
     let refreshToken: String
     let expiration: Date
+    let scopes: Set<String>?
 }
 
 private struct KeychainTokens {
