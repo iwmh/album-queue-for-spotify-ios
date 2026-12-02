@@ -56,7 +56,7 @@ MUSICBRAINZ_CONTACT = you@example.com
 
 1. `Hosting/.well-known/apple-app-site-association` の `YOUR_TEAM_ID.com.yourname.albumqueue` を署名済みアプリのApplication Identifierに置き換えます。通常は `<Team ID>.<Bundle ID>` です。
 2. 指定したドメインの `/.well-known/apple-app-site-association` で拡張子を付けずにホストします。HTTPSでリダイレクトなしの `200` を返し、`Content-Type` を `application/json` にします。
-3. コールバックパスに `Hosting/spotify/callback/index.html` を配置し、設定したパスで直接応答するよう静的ホストを設定します。このページはブラウザ向けの案内です。OAuthのクエリを受け渡すスクリプトや外部リソースは不要です。
+3. Cloudflare Workersの静的アセットとして配信する場合は、`Hosting` を公開用フォルダに指定します。標準のURL規則では、`Hosting/index.html` は `/`、`Hosting/spotify/callback/index.html` は末尾に `/` が付く `/spotify/callback/` で配信されます。`SPOTIFY_REDIRECT_PATH` とSpotifyの登録URLにも末尾の `/` を含めます。`Hosting/_headers` はAASAの `Content-Type` を `application/json` に設定します。 [CloudflareのURL規則](https://developers.cloudflare.com/workers/static-assets/routing/advanced/html-handling/) · [Cloudflareのヘッダー設定](https://developers.cloudflare.com/workers/static-assets/headers/)
 4. 下記コマンドのホスト名を実際の値に置き換え、オリジンとApple CDNからAASAを取得できることを確認します。AASAの変更後、Apple CDNへの反映を待って実機にアプリを再インストールします。
 5. Xcodeで接続したiPhoneを選び、アプリを実行します。初回起動時に **Spotifyにログイン** を押し、認証後にアプリへ戻って新譜が表示されることを確認します。アカウント名は **アカウント** で確認できます。
 

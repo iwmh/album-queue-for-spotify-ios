@@ -47,6 +47,7 @@ final class SpotifyAuthorization: SpotifySigningIn {
         guard configuration.clientID.isSpotifyID, configuration.clientID != "YOUR_SPOTIFY_CLIENT_ID",
               let redirect = configuration.redirectURI, let host = redirect.host
         else { throw AppError.configuration("SpotifyのClient IDとHTTPSコールバックをConfiguration/Local.xcconfigに設定してください。") }
+        let redirectPath = redirect.path(percentEncoded: false)
         guard session == nil else { return false }
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .filter({ $0.activationState == .foregroundActive }).compactMap(\.keyWindow).first
@@ -82,7 +83,7 @@ final class SpotifyAuthorization: SpotifySigningIn {
                 continuation?.resume(with: result)
             }
             let session = ASWebAuthenticationSession(url: authorization.url!,
-                callback: .https(host: host, path: redirect.path)) { url, error in
+                callback: .https(host: host, path: redirectPath)) { url, error in
                 if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
                     finish(.success(nil))
                 } else if error != nil {
@@ -100,7 +101,7 @@ final class SpotifyAuthorization: SpotifySigningIn {
         }
 
         guard let callback else { return false }
-        guard callback.scheme == "https", callback.host == host, callback.path == redirect.path,
+        guard callback.scheme == "https", callback.host == host, callback.path(percentEncoded: false) == redirectPath,
               callback.port == redirect.port, callback.user == nil, callback.password == nil,
               let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
               items.filter({ $0.name == "state" }).map(\.value) == [state]
