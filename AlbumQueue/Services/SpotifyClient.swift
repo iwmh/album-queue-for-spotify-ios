@@ -6,7 +6,7 @@ protocol SpotifyAccess: Sendable {
     func allowManualRetry() async
 }
 
-struct SpotifyClient: SpotifyServing {
+struct SpotifyClient: SpotifyServing, SpotifyPlaybackServing {
     private static let base = URL(string: "https://api.spotify.com/v1")!
     private let transport: any HTTPTransport
     private let access: any SpotifyAccess
@@ -84,7 +84,8 @@ struct SpotifyClient: SpotifyServing {
             let isAlbumTrack = item?.type == "track" && wrapper?.is_local != true && item?.is_local != true
             let original = item?.linked_from?.uri ?? item?.uri
             return PlaylistItem(uri: original, alternateURI: original == item?.uri ? nil : item?.uri,
-                                album: isAlbumTrack ? item?.album?.album : nil)
+                                album: isAlbumTrack ? item?.album?.album : nil,
+                                track: isAlbumTrack ? item?.playlistTrack : nil)
         }
     }
 
@@ -103,6 +104,26 @@ struct SpotifyClient: SpotifyServing {
         guard id.isSpotifyID, (1...100).contains(uris.count) else { throw AppError.invalidResponse }
         let body = RemoveDTO(items: uris.map { .init(uri: $0) }, snapshot_id: snapshot)
         let _: SnapshotDTO = try await write("DELETE", to: url("playlists/\(id)/items"), body: body)
+    }
+
+    func play(playlistID: String, position: Int) async throws {
+        guard playlistID.isSpotifyID, position >= 0 else { throw AppError.invalidResponse }
+        let body = PlayDTO(context_uri: "spotify:playlist:\(playlistID)", offset: .init(position: position))
+        let request = try jsonRequest("PUT", to: url("me/player/play"), body: body)
+        do {
+            _ = try await response(for: request)
+        } catch AppError.notFound {
+            throw AppError.service("再生先が見つかりません。Spotifyを開いて同じアカウントで曲を再生し、もう一度お試しください。")
+        } catch AppError.forbidden {
+            throw AppError.service("Spotifyで再生を開始できません。Spotify Premiumと、再生先の端末やアプリの権限を確認してください。")
+        }
+    }
+
+    func playback() async throws -> SpotifyPlayback? {
+        let (data, status) = try await response(for: URLRequest(url: url("me/player")))
+        guard status != 204 else { return nil }
+        let dto: PlaybackDTO = try decode(data)
+        return dto.playback
     }
 
     private func url(_ path: String, _ parameters: [URLQueryItem] = []) -> URL {
@@ -141,14 +162,28 @@ struct SpotifyClient: SpotifyServing {
     }
 
     private func write<Body: Encodable, Value: Decodable>(_ method: String, to url: URL, body: Body) async throws -> Value {
+        try await send(jsonRequest(method, to: url, body: body))
+    }
+
+    private func jsonRequest(_ method: String, to url: URL, body: some Encodable) throws -> URLRequest {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
-        return try await send(request)
+        return request
     }
 
     private func send<Value: Decodable>(_ original: URLRequest) async throws -> Value {
+        let (data, _) = try await response(for: original)
+        return try decode(data)
+    }
+
+    private func decode<Value: Decodable>(_ data: Data) throws -> Value {
+        do { return try JSONDecoder().decode(Value.self, from: data) }
+        catch { throw AppError.invalidResponse }
+    }
+
+    private func response(for original: URLRequest) async throws -> (Data, Int) {
         try await rateLimit.check()
         var request = original
         request.timeoutInterval = 20
@@ -161,8 +196,7 @@ struct SpotifyClient: SpotifyServing {
             let (data, response) = try await transport.send(request)
             switch response.statusCode {
             case 200...299:
-                do { return try JSONDecoder().decode(Value.self, from: data) }
-                catch { throw AppError.invalidResponse }
+                return (data, response.statusCode)
             case 401 where !refreshed:
                 token = try await access.accessToken(rejecting: token)
                 refreshed = true
@@ -275,9 +309,21 @@ private struct PlaylistItemDTO: Decodable {
     struct Item: Decodable {
         let type: String?
         let uri: String?
+        let name: String?
+        let disc_number: Int?
+        let track_number: Int?
         let is_local: Bool?
+        let is_playable: Bool?
+        let restrictions: RestrictionDTO?
         let linked_from: TrackDTO.Link?
         let album: AlbumDTO?
+
+        var playlistTrack: Track? {
+            guard let name else { return nil }
+            let unavailable = restrictions?.message ?? (is_playable == false ? "このアカウントでは再生できません" : nil)
+            return Track(uri: linked_from?.uri ?? uri, name: name, disc: disc_number ?? 1,
+                         number: track_number ?? 0, unavailable: unavailable)
+        }
     }
     let is_local: Bool?
     let item: Item?
@@ -297,3 +343,29 @@ private struct RemoveDTO: Encodable {
     let snapshot_id: String
 }
 private struct SnapshotDTO: Decodable { let snapshot_id: String }
+
+private struct PlayDTO: Encodable {
+    struct Offset: Encodable { let position: Int }
+    let context_uri: String
+    let offset: Offset
+    let position_ms = 0
+}
+
+private struct PlaybackDTO: Decodable {
+    struct Context: Decodable { let uri: String? }
+    struct Item: Decodable {
+        let type: String?
+        let uri: String?
+        let linked_from: TrackDTO.Link?
+    }
+
+    let context: Context?
+    let item: Item?
+    let is_playing: Bool
+
+    var playback: SpotifyPlayback? {
+        guard let item, item.type == "track", let uri = item.uri else { return nil }
+        return SpotifyPlayback(contextURI: context?.uri, trackURI: uri,
+                               originalTrackURI: item.linked_from?.uri, isPlaying: is_playing)
+    }
+}

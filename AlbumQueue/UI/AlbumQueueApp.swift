@@ -30,6 +30,7 @@ struct RootView: View {
 
     @Bindable var state: AppState
     @AppStorage("spotifyWelcomeChoice") private var welcomeChoice = SpotifyWelcomeChoice.pending
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -78,14 +79,17 @@ struct RootView: View {
             }
             Tab("次に聴く", systemImage: "text.line.first.and.arrowtriangle.forward", value: AppState.Tab.queue) {
                 NavigationStack { QueueView(state: state) }
-            }
-            Tab("ライブラリ", systemImage: "music.note.house", value: AppState.Tab.library) {
-                NavigationStack {
-                    LibraryView(state: state)
-                        .id(state.account?.id)
-                }
+                    .task(id: playbackAccountID) {
+                        if let accountID = playbackAccountID { await state.watchPlayback(accountID: accountID) }
+                    }
             }
         }
+    }
+
+    private var playbackAccountID: String? {
+        guard scenePhase == .active, state.tab == .queue,
+              state.queueStatus?.state?.items.isEmpty == false else { return nil }
+        return state.account?.id
     }
 }
 
@@ -184,7 +188,7 @@ private struct SettingsView: View {
                 if let account = state.account {
                     Label(account.name, systemImage: "person.crop.circle.fill")
                     Button("ログアウト", role: .destructive) { Task { await state.signOut() } }
-                        .disabled(state.accountBusy || state.queueBusy)
+                        .disabled(state.accountBusy || state.queueBusy || state.playbackStarting)
                 } else {
                     SpotifySignInRow(state: state)
                     if state.accountError != nil {
@@ -208,6 +212,7 @@ private struct SettingsView: View {
 struct SpotifyAlbumRow: View {
     let album: Album
     var showsCount = false
+    var showsAttribution = true
 
     var body: some View {
         HStack(spacing: 14) {
@@ -218,7 +223,7 @@ struct SpotifyAlbumRow: View {
                 Text(([album.date ?? "発売日不明"] + count).joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                SpotifyAttribution()
+                if showsAttribution { SpotifyAttribution() }
             }
         }
         .padding(.vertical, 3)

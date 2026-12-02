@@ -2,18 +2,16 @@ import XCTest
 
 final class QueueFlowTests: XCTestCase {
     @MainActor
-    func testAddFromLibraryAndNewReleasesThenFinish() {
+    func testAddPlayAndFinishFromTheQueue() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-fixture", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
         app.launch()
 
-        let library = app.tabBars.buttons["ライブラリ"]
-        XCTAssertTrue(library.waitForExistence(timeout: 10))
-        library.tap()
+        XCTAssertTrue(app.tabBars.buttons["新譜"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.tabBars.buttons["ライブラリ"].exists)
         add("saveda", in: app)
-
-        app.tabBars.buttons["新譜"].tap()
+        app.navigationBars["アルバム"].buttons.firstMatch.tap()
         add("newb", in: app)
 
         app.tabBars.buttons["次に聴く"].tap()
@@ -21,6 +19,17 @@ final class QueueFlowTests: XCTestCase {
         let b = app.buttons["finish-newb"]
         XCTAssertTrue(a.waitForExistence(timeout: 8))
         XCTAssertTrue(b.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["Spotifyでプレイリストを開く"].firstMatch.exists)
+
+        app.buttons["play-newb"].tap()
+        XCTAssertTrue(app.staticTexts["トラック 1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["トラック 2"].exists)
+        let active = app.staticTexts["nowPlayingTrack"]
+        XCTAssertTrue(active.waitForExistence(timeout: 8))
+        XCTAssertEqual(active.label, "再生中")
+        app.navigationBars["曲一覧"].buttons.firstMatch.tap()
+
+        XCTAssertTrue(a.waitForExistence(timeout: 8))
         a.tap()
         let confirm = app.buttons["次に聴くから外す"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
@@ -49,10 +58,17 @@ final class QueueFlowTests: XCTestCase {
         let connect = app.buttons["接続"]
         XCTAssertTrue(connect.waitForExistence(timeout: 5))
         connect.tap()
+        let menu = app.buttons["queueMenu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["接続先のプレイリストを変更"].exists)
+        menu.tap()
         let change = app.buttons["接続先のプレイリストを変更"]
-        XCTAssertTrue(change.waitForExistence(timeout: 8))
+        XCTAssertTrue(change.waitForExistence(timeout: 5))
+        change.tap()
+        XCTAssertTrue(playlist.waitForExistence(timeout: 8))
+        app.buttons["閉じる"].tap()
 
-        app.tabBars.buttons["ライブラリ"].tap()
+        app.tabBars.buttons["新譜"].tap()
         add("saveda", in: app)
         queueTab.tap()
         XCTAssertTrue(app.buttons["finish-saveda"].waitForExistence(timeout: 8))

@@ -62,7 +62,7 @@ struct Playlist: Hashable, Identifiable, Sendable {
     let collaborative: Bool?
     let snapshot: String?
 
-    var spotifyURL: URL { URL(string: "https://open.spotify.com/playlist")!.appendingPathComponent(id) }
+    var spotifyURI: String { "spotify:playlist:\(id)" }
 
     func isOwned(by account: SpotifyAccount) -> Bool {
         ownerID == account.userID
@@ -73,12 +73,30 @@ struct PlaylistItem: Sendable {
     let uri: String?
     let alternateURI: String?
     let album: Album?
+    var track: Track?
+}
+
+struct SpotifyPlayback: Sendable {
+    let contextURI: String?
+    let trackURI: String
+    let originalTrackURI: String?
+    let isPlaying: Bool
 }
 
 struct PlaylistState: Sendable {
     let playlist: Playlist
     let snapshot: String
     let items: [PlaylistItem]
+
+    func position(of playback: SpotifyPlayback?) -> Int? {
+        guard let playback, playback.contextURI == playlist.spotifyURI else { return nil }
+        let trackURIs = Set([playback.trackURI, playback.originalTrackURI].compactMap { $0 })
+        let matches = items.indices.filter { index in
+            let item = items[index]
+            return item.uri.map(trackURIs.contains) == true || item.alternateURI.map(trackURIs.contains) == true
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
 
     var groups: [QueuedAlbum] {
         var groups: [QueuedAlbum] = []
@@ -94,7 +112,7 @@ struct PlaylistState: Sendable {
     }
 }
 
-struct QueuedAlbum: Identifiable, Sendable {
+struct QueuedAlbum: Hashable, Identifiable, Sendable {
     let album: Album
     var positions: Range<Int>
     let snapshot: String
@@ -156,6 +174,11 @@ protocol SpotifyServing: Sendable {
     func append(_ uris: [String], to id: String) async throws
     func remove(_ uris: [String], from id: String, snapshot: String) async throws
     func allowManualRetry() async
+}
+
+protocol SpotifyPlaybackServing: Sendable {
+    func play(playlistID: String, position: Int) async throws
+    func playback() async throws -> SpotifyPlayback?
 }
 
 protocol MusicBrainzServing: Sendable {

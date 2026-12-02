@@ -4,12 +4,13 @@ import Observation
 @MainActor
 @Observable
 final class AppState {
-    enum Tab: Hashable { case new, queue, library }
+    enum Tab: Hashable { case new, queue }
 
     let spotify: any SpotifyServing
     let musicBrainz: any MusicBrainzServing
     let queue: QueueCoordinator
     private let signingIn: any SpotifySigningIn
+    private let player: any SpotifyPlaybackServing
 
     var tab: Tab = .new
     var account: SpotifyAccount?
@@ -21,13 +22,19 @@ final class AppState {
     var notice: String?
     var unavailableTracks: [String] = []
     var accountError: String?
+    private(set) var playback: SpotifyPlayback?
+    private(set) var playbackStarting = false
+    private(set) var playbackError: String?
+    private(set) var playbackStatusUnavailable = false
+    private var playbackRevision = 0
 
     init(spotify: any SpotifyServing, musicBrainz: any MusicBrainzServing,
-         signingIn: any SpotifySigningIn, queue: QueueCoordinator) {
+         signingIn: any SpotifySigningIn, queue: QueueCoordinator, player: any SpotifyPlaybackServing) {
         self.spotify = spotify
         self.musicBrainz = musicBrainz
         self.signingIn = signingIn
         self.queue = queue
+        self.player = player
     }
 
     static func live() -> AppState {
@@ -37,7 +44,7 @@ final class AppState {
             let fixture = FixtureSpotify(connected: !arguments.contains("-fixture-signed-out"),
                                          hasPublicPlaylist: arguments.contains("-fixture-public-playlist"))
             return AppState(spotify: fixture, musicBrainz: FixtureMusicBrainz(), signingIn: fixture,
-                            queue: QueueCoordinator(api: fixture, file: nil))
+                            queue: QueueCoordinator(api: fixture, file: nil), player: fixture)
         }
         #endif
         let configuration = AppConfiguration()
@@ -49,7 +56,8 @@ final class AppState {
         let directory = URL.applicationSupportDirectory.appending(path: "AlbumQueue", directoryHint: .isDirectory)
         return AppState(spotify: spotify, musicBrainz: musicBrainz,
                         signingIn: SpotifyAuthorization(configuration: configuration, credentials: credentials),
-                        queue: QueueCoordinator(api: spotify, file: directory.appending(path: "queue.json")))
+                        queue: QueueCoordinator(api: spotify, file: directory.appending(path: "queue.json")),
+                        player: spotify)
     }
 
     func restore() async {
@@ -71,7 +79,7 @@ final class AppState {
     }
 
     func signIn() async {
-        guard !accountBusy, !queueBusy else { return }
+        guard !accountBusy, !queueBusy, !playbackStarting else { return }
         accountBusy = true
         defer { accountBusy = false }
         do {
@@ -88,7 +96,7 @@ final class AppState {
     }
 
     func signOut() async {
-        guard !accountBusy, !queueBusy else { return }
+        guard !accountBusy, !queueBusy, !playbackStarting else { return }
         accountBusy = true
         defer { accountBusy = false }
         do {
@@ -96,21 +104,58 @@ final class AppState {
             account = nil
             accountError = nil
             queueStatus = nil
+            resetPlayback()
         } catch {
             show(error)
         }
     }
 
     func refreshQueue(manual: Bool = false) async {
-        guard let account, !queueBusy else { return }
+        guard let account, !queueBusy, !playbackStarting else { return }
         queueBusy = true
         defer { queueBusy = false }
         if manual { await spotify.allowManualRetry() }
         await syncQueue(account)
     }
 
+    func play(_ album: QueuedAlbum, manual: Bool = false) async {
+        guard let account, !accountBusy, !queueBusy, !playbackStarting else { return }
+        guard let playlist = queueStatus?.state, playlist.snapshot == album.snapshot,
+              playlist.groups.contains(album) else {
+            playbackError = "プレイリストの内容が変わりました。「次に聴く」を更新してからお試しください。"
+            return
+        }
+
+        playbackStarting = true
+        resetPlayback()
+        defer { playbackStarting = false }
+        if manual { await spotify.allowManualRetry() }
+        do {
+            let latest = try await spotify.playlist(id: playlist.playlist.id)
+            guard latest.id == playlist.playlist.id, latest.isOwned(by: account), latest.snapshot == album.snapshot else {
+                throw AppError.queue("プレイリストの内容が変わりました。「次に聴く」を更新してからお試しください。")
+            }
+            try Task.checkCancellation()
+            try await player.play(playlistID: latest.id, position: album.positions.lowerBound)
+            await readPlayback(accountID: account.id, revision: playbackRevision)
+        } catch AppError.signInRequired {
+            show(AppError.signInRequired)
+        } catch where !Task.isCancelled {
+            playbackError = error.localizedDescription
+        } catch {}
+    }
+
+    func watchPlayback(accountID: String) async {
+        while !Task.isCancelled && account?.id == accountID {
+            if !playbackStarting && !accountBusy {
+                await readPlayback(accountID: accountID, revision: playbackRevision)
+            }
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
     func add(_ album: Album) async {
-        guard let account, !queueBusy else { return }
+        guard let account, !queueBusy, !playbackStarting else { return }
         queueBusy = true
         defer { queueBusy = false }
         do {
@@ -123,7 +168,7 @@ final class AppState {
     }
 
     func finish(_ item: QueuedAlbum) async {
-        guard let account, !queueBusy else { return }
+        guard let account, !queueBusy, !playbackStarting else { return }
         queueBusy = true
         defer { queueBusy = false }
         do {
@@ -135,7 +180,7 @@ final class AppState {
     }
 
     func reconnect(_ id: String) async -> Bool {
-        guard let account, !queueBusy else { return false }
+        guard let account, !queueBusy, !playbackStarting else { return false }
         queueBusy = true
         defer { queueBusy = false }
         do {
@@ -149,7 +194,7 @@ final class AppState {
     }
 
     func discardPending() async {
-        guard let account, !queueBusy else { return }
+        guard let account, !queueBusy, !playbackStarting else { return }
         queueBusy = true
         defer { queueBusy = false }
         do {
@@ -166,12 +211,36 @@ final class AppState {
             account = nil
             queueStatus = nil
             accountError = error.localizedDescription
+            resetPlayback()
         }
         if case AppError.unavailable(let tracks) = error {
             unavailableTracks = tracks
         } else {
             notice = error.localizedDescription
         }
+    }
+
+    private func resetPlayback() {
+        playbackRevision += 1
+        playback = nil
+        playbackError = nil
+        playbackStatusUnavailable = false
+    }
+
+    private func readPlayback(accountID: String, revision: Int) async {
+        do {
+            let result = try await player.playback()
+            guard !Task.isCancelled, account?.id == accountID, playbackRevision == revision else { return }
+            playback = result
+            playbackStatusUnavailable = false
+        } catch where !Task.isCancelled && account?.id == accountID && playbackRevision == revision {
+            if case AppError.signInRequired = error {
+                show(error)
+            } else {
+                playback = nil
+                playbackStatusUnavailable = true
+            }
+        } catch {}
     }
 
     private func syncQueue(_ account: SpotifyAccount, preservingNotice: Bool = false) async {
@@ -185,6 +254,7 @@ final class AppState {
                 self.account = nil
                 queueStatus = nil
                 accountError = error.localizedDescription
+                resetPlayback()
             }
         }
     }

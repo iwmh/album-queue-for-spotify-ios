@@ -28,7 +28,7 @@ struct SpotifyAlbumDetail: View {
                         Label("「次に聴く」に追加", systemImage: "plus")
                     }
                     .accessibilityIdentifier("addAlbum")
-                    .disabled(state.queueBusy || state.accountBusy || state.queueStatus?.pending == true)
+                    .disabled(state.queueBusy || state.accountBusy || state.playbackStarting || state.queueStatus?.pending == true)
                     if state.queueStatus?.pending == true {
                         Text("保留中の更新は「次に聴く」で確認できます。").font(.footnote).foregroundStyle(.secondary)
                     }
@@ -115,7 +115,7 @@ struct MusicBrainzDetail: View {
                     Button { Task { await match(.add) } } label: {
                         Label(Action.add.title, systemImage: "plus")
                     }
-                    .disabled(matching || state.queueBusy || state.accountBusy || state.queueStatus?.pending == true)
+                    .disabled(matching || state.queueBusy || state.accountBusy || state.playbackStarting || state.queueStatus?.pending == true)
                 }
                 if matching { ProgressView("Spotifyで照合中") }
                 if let matchMessage { Text(matchMessage).foregroundStyle(.secondary) }

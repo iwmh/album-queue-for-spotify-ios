@@ -16,7 +16,8 @@ struct ClientTests {
                 """),
             .init("GET", "/v1/playlists/queue/items", body: """
                 {"offset":0,"next":"https://api.spotify.com/v1/playlists/queue/items?offset=1","items":[
-                  {"item":{"type":"track","uri":"spotify:track:a1","album":{"id":"a","name":"青"}}}]}
+                  {"item":{"type":"track","uri":"spotify:track:a1","name":"序曲","disc_number":2,"track_number":1,
+                           "album":{"id":"a","name":"青"}}}]}
                 """),
             .init("GET", "/v1/playlists/queue/items", offset: "1", body: """
                 {"offset":1,"next":null,"items":[{"item":null},
@@ -38,6 +39,9 @@ struct ClientTests {
         let playlist = try await client.playlistItems(id: "queue")
         #expect(playlist.map { $0.album?.id } == ["a", nil, nil, "b"])
         #expect(playlist.map(\.uri) == ["spotify:track:a1", nil, "spotify:episode:x", "spotify:track:b1"])
+        #expect(playlist.first?.track?.name == "序曲")
+        #expect(playlist.first?.track?.disc == 2)
+        #expect(playlist.first?.track?.number == 1)
         #expect(try await client.savedAlbums().map(\.id) == ["a", "b"])
         #expect(await transport.remaining == 0)
     }
@@ -105,10 +109,11 @@ struct ClientTests {
         #expect(try await api.account().id == "stable")
     }
 
-    @Test func spotifyCredentialsRequireAndPreservePublicPlaylistAccess() async throws {
-        let scopes = "user-library-read playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public"
+    @Test func spotifyCredentialsRequireAndPreservePlaybackAccess() async throws {
+        let playlistScopes = "playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public"
+        let scopes = playlistScopes + " user-read-playback-state user-modify-playback-state"
         let transport = ScriptedHTTP([
-            .init("POST", "/api/token", body: #"{"access_token":"limited","refresh_token":"refresh","expires_in":3600,"scope":"user-library-read playlist-read-private playlist-modify-private"}"#),
+            .init("POST", "/api/token", body: #"{"access_token":"limited","refresh_token":"refresh","expires_in":3600,"scope":"\#(playlistScopes)"}"#),
             .init("POST", "/api/token", body: #"{"access_token":"initial","refresh_token":"refresh","expires_in":1,"scope":"\#(scopes)"}"#),
             .init("POST", "/api/token", body: #"{"access_token":"refreshed","expires_in":3600}"#)
         ])
@@ -125,6 +130,37 @@ struct ClientTests {
         #expect(try await relaunched.accessToken(rejecting: nil) == "refreshed")
         try await relaunched.clear()
         #expect(await transport.remaining == 0)
+    }
+
+    @Test func spotifyPlaybackUsesPlaylistPositionAndHandlesNoActiveDevice() async throws {
+        let transport = ScriptedHTTP([
+            .init("PUT", "/v1/me/player/play", status: 204, body: ""),
+            .init("GET", "/v1/me/player", body: """
+                {"context":{"uri":"spotify:playlist:queue"},"item":{"type":"track","uri":"spotify:track:relocated",
+                  "linked_from":{"uri":"spotify:track:original"}},"is_playing":true}
+                """),
+            .init("GET", "/v1/me/player", status: 204, body: ""),
+            .init("PUT", "/v1/me/player/play", status: 404, body: "{}")
+        ])
+        let api = SpotifyClient(transport: transport, access: AccessFixture())
+        try await api.play(playlistID: "queue", position: 3)
+        let playback = try #require(await api.playback())
+        #expect(playback.isPlaying)
+        #expect(playback.contextURI == "spotify:playlist:queue")
+        #expect(playback.trackURI == "spotify:track:relocated")
+        #expect(playback.originalTrackURI == "spotify:track:original")
+        #expect(try await api.playback() == nil)
+        await #expect {
+            try await api.play(playlistID: "queue", position: 3)
+        } throws: {
+            guard case AppError.service(let message) = $0 else { return false }
+            return message.contains("再生先が見つかりません")
+        }
+        let request = try #require(await transport.requests.first)
+        let body = try bodyOf(request)
+        #expect(body["context_uri"] as? String == "spotify:playlist:queue")
+        #expect(body["offset"] as? [String: Int] == ["position": 3])
+        #expect(body["position_ms"] as? Int == 0)
     }
 
     @Test func refusesPaginationToAnotherOrigin() async throws {

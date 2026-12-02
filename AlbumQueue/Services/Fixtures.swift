@@ -1,9 +1,9 @@
 #if DEBUG
 import Foundation
 
-actor FixtureSpotify: SpotifyServing, SpotifySigningIn {
+actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
     static let saved = Album(id: "saveda", title: "夜明けのレコード", artist: "海辺のスタジオ",
-                             date: "2026-11-10", artwork: nil, trackCount: 3, restriction: nil)
+                             date: "2026-11-20", artwork: nil, trackCount: 3, restriction: nil)
     static let recent = Album(id: "newb", title: "窓辺の音楽", artist: "凪の楽団",
                               date: "2026-11-28", artwork: nil, trackCount: 2, restriction: nil)
     static let profile = SpotifyAccount(id: "fixtureAccount", userID: "fixtureUser", name: "テストアカウント")
@@ -13,6 +13,7 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn {
     private var description: String?
     private var items: [PlaylistItem] = []
     private var version = 0
+    private var currentPlayback: SpotifyPlayback?
 
     init(connected: Bool = true, hasPublicPlaylist: Bool = false) {
         self.connected = connected
@@ -24,7 +25,10 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn {
         return true
     }
 
-    func signOut() async throws { connected = false }
+    func signOut() async throws {
+        connected = false
+        currentPlayback = nil
+    }
 
     func account() throws -> SpotifyAccount {
         guard connected else { throw AppError.signInRequired }
@@ -33,7 +37,7 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn {
 
     func search(_ query: String, offset: Int) -> CatalogPage<Album> {
         let items = [Self.recent, Self.saved].filter {
-            query == "tag:new" ? $0 == Self.recent : $0.title.contains(query) || $0.artist.contains(query)
+            query == "tag:new" || $0.title.contains(query) || $0.artist.contains(query)
         }
         return CatalogPage(items: offset == 0 ? items : [], nextOffset: nil)
     }
@@ -75,7 +79,9 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn {
         _ = try playlist(id: id)
         let albums = [Self.saved, Self.recent]
         items += uris.map { uri in
-            PlaylistItem(uri: uri, alternateURI: nil, album: albums.first { uri.hasPrefix("spotify:track:" + $0.id) })
+            let album = albums.first { uri.hasPrefix("spotify:track:" + $0.id) }
+            let track = album.flatMap { try? tracks(albumID: $0.id).first { $0.uri == uri } }
+            return PlaylistItem(uri: uri, alternateURI: nil, album: album, track: track)
         }
         version += 1
     }
@@ -87,6 +93,15 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn {
     }
 
     func allowManualRetry() {}
+
+    func play(playlistID: String, position: Int) throws {
+        let playlist = try playlist(id: playlistID)
+        guard items.indices.contains(position), let uri = items[position].uri else { throw AppError.notFound }
+        currentPlayback = SpotifyPlayback(contextURI: playlist.spotifyURI, trackURI: uri,
+                                          originalTrackURI: nil, isPlaying: true)
+    }
+
+    func playback() -> SpotifyPlayback? { currentPlayback }
 
     private var currentPlaylist: Playlist {
         Playlist(id: "fixturePlaylist", name: hasPublicPlaylist ? "公開プレイリスト" : "次に聴く",

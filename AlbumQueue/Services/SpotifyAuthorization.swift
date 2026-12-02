@@ -139,8 +139,9 @@ private final class AuthenticationWindow: NSObject, ASWebAuthenticationPresentat
 }
 
 actor SpotifyCredentials: SpotifyAccess {
-    static let scopes = ["user-library-read", "playlist-read-private", "playlist-read-collaborative",
-                         "playlist-modify-private", "playlist-modify-public"]
+    static let scopes = ["playlist-read-private", "playlist-read-collaborative",
+                         "playlist-modify-private", "playlist-modify-public",
+                         "user-read-playback-state", "user-modify-playback-state"]
 
     private let clientID: String
     private let transport: any HTTPTransport
@@ -163,7 +164,7 @@ actor SpotifyCredentials: SpotifyAccess {
             current = try storage.load()
             loaded = true
         }
-        // Older token records predate public playlist access and require a new authorization.
+        // Granting new scopes requires authorization, even when a cached token is still valid.
         guard let current, let scopes = current.scopes, scopes.isSuperset(of: Self.scopes)
         else { throw AppError.signInRequired }
         if current.expiration.timeIntervalSinceNow > 30 && current.accessToken != rejected {
@@ -195,7 +196,7 @@ actor SpotifyCredentials: SpotifyAccess {
         guard let refreshToken = response.refresh_token else { throw AppError.invalidResponse }
         let scopes = response.grantedScopes ?? Set(Self.scopes)
         guard scopes.isSuperset(of: Self.scopes) else {
-            throw AppError.authorization("Spotifyでプレイリストの読み取りと編集を許可してから、もう一度ログインしてください。")
+            throw AppError.authorization("Spotifyでプレイリストと再生に必要な権限を許可してから、もう一度ログインしてください。")
         }
         try persist(response, refreshToken: refreshToken, scopes: scopes)
         self.generation += 1
