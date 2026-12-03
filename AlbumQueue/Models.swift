@@ -10,7 +10,6 @@ struct Album: Codable, Hashable, Identifiable, Sendable {
     let restriction: String?
 
     var spotifyURL: URL { URL(string: "https://open.spotify.com/album")!.appendingPathComponent(id) }
-    var spotifyURI: String { "spotify:album:\(id)" }
 }
 
 struct Track: Hashable, Sendable {
@@ -64,8 +63,6 @@ struct Playlist: Hashable, Identifiable, Sendable {
     let collaborative: Bool?
     let snapshot: String?
 
-    var spotifyURI: String { "spotify:playlist:\(id)" }
-
     func isOwned(by account: SpotifyAccount) -> Bool {
         ownerID == account.userID
     }
@@ -79,15 +76,10 @@ struct PlaylistItem: Sendable {
 }
 
 struct SpotifyPlayback: Sendable {
-    let contextURI: String?
     let trackURI: String
     let originalTrackURI: String?
     let isPlaying: Bool
-    var albumID: String?
-
-    func isFromAlbum(_ album: Album) -> Bool {
-        contextURI == album.spotifyURI || (contextURI == nil && albumID == album.id)
-    }
+    let albumID: String?
 
     func matches(uri: String?, alternateURI: String?) -> Bool {
         [uri, alternateURI].compactMap { $0 }.contains { $0 == trackURI || $0 == originalTrackURI }
@@ -103,31 +95,74 @@ struct PlaylistState: Sendable {
         guard let playback else { return nil }
         let matches = items.indices.filter { index in
             let item = items[index]
-            let sameContext = playback.contextURI == playlist.spotifyURI || item.album.map(playback.isFromAlbum) == true
-            return sameContext && playback.matches(uri: item.uri, alternateURI: item.alternateURI)
+            return playback.matches(uri: item.uri, alternateURI: item.alternateURI)
         }
-        return matches.count == 1 ? matches.first : nil
+        if matches.count == 1 { return matches.first }
+        let albumMatches = matches.filter { items[$0].album?.id == playback.albumID }
+        return albumMatches.count == 1 ? albumMatches.first : nil
     }
 
     var groups: [QueuedAlbum] {
         var groups: [QueuedAlbum] = []
+        var indexByAlbum: [String: Int] = [:]
         for (position, item) in items.enumerated() {
             guard let album = item.album else { continue }
-            if let last = groups.last, last.album.id == album.id, last.positions.upperBound == position {
-                groups[groups.count - 1].positions = last.positions.lowerBound..<(position + 1)
+            if let index = indexByAlbum[album.id] {
+                groups[index].positions.append(position)
             } else {
-                groups.append(QueuedAlbum(album: album, positions: position..<(position + 1), snapshot: snapshot))
+                indexByAlbum[album.id] = groups.count
+                groups.append(QueuedAlbum(album: album, positions: [position], playlistID: playlist.id, snapshot: snapshot))
+            }
+        }
+        for index in groups.indices {
+            let order = groups[index].positions.compactMap { position -> (disc: Int, track: Int, position: Int)? in
+                guard let track = items[position].track, track.disc > 0, track.number > 0 else { return nil }
+                return (track.disc, track.number, position)
+            }
+            if order.count == groups[index].positions.count {
+                groups[index].positions = order.sorted { $0 < $1 }.map { $0.position }
             }
         }
         return groups
     }
+
+    func removal(_ target: QueueRemoval.Target) -> QueueRemoval? {
+        let albums = groups
+        let displayedPositions = albums.flatMap(\.positions)
+        let positions: [Int]
+        switch target {
+        case .onlyTrack(let position):
+            guard displayedPositions.contains(position) else { return nil }
+            positions = [position]
+        case .throughTrack(let position):
+            guard let index = displayedPositions.firstIndex(of: position) else { return nil }
+            positions = Array(displayedPositions[...index])
+        case .throughAlbum(let id):
+            guard let index = albums.firstIndex(where: { $0.id == id }) else { return nil }
+            positions = albums[...index].flatMap(\.positions)
+        }
+        return QueueRemoval(playlistID: playlist.id, snapshot: snapshot, positions: positions)
+    }
+}
+
+struct QueueRemoval: Sendable {
+    enum Target {
+        case onlyTrack(Int)
+        case throughTrack(Int)
+        case throughAlbum(String)
+    }
+
+    let playlistID: String
+    let snapshot: String
+    let positions: [Int]
 }
 
 struct QueuedAlbum: Hashable, Identifiable, Sendable {
     let album: Album
-    var positions: Range<Int>
+    var positions: [Int]
+    let playlistID: String
     let snapshot: String
-    var id: Int { positions.lowerBound }
+    var id: String { album.id }
 }
 
 enum AppError: LocalizedError, Sendable {
@@ -188,7 +223,7 @@ protocol SpotifyServing: Sendable {
 }
 
 protocol SpotifyPlaybackServing: Sendable {
-    func play(album: Album) async throws
+    func play(trackURIs: [String]) async throws
     func playback() async throws -> SpotifyPlayback?
 }
 
@@ -207,5 +242,10 @@ protocol SpotifySigningIn: Sendable {
 extension String {
     var isSpotifyID: Bool {
         !isEmpty && utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
+    }
+
+    var isSpotifyTrackURI: Bool {
+        let prefix = "spotify:track:"
+        return hasPrefix(prefix) && String(dropFirst(prefix.count)).isSpotifyID
     }
 }

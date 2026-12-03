@@ -147,32 +147,31 @@ actor QueueCoordinator {
         return .added
     }
 
-    func finish(_ selection: QueuedAlbum, account: SpotifyAccount) async throws {
+    func remove(_ selection: QueueRemoval, account: SpotifyAccount) async throws {
         try begin()
         defer { busy = false }
         var record = try load(account)
         guard record.change == nil, record.creation == nil else { throw unresolved }
-        guard let id = record.playlistID else { throw changed }
+        guard let id = record.playlistID, id == selection.playlistID else { throw changed }
         let state = try await stableState(id, account: account)
-        guard selection.snapshot == state.snapshot,
-              state.groups.contains(where: { $0.positions == selection.positions && $0.album.id == selection.album.id })
-        else { throw changed }
-
+        let positions = Set(selection.positions)
+        guard selection.snapshot == state.snapshot, !positions.isEmpty,
+              positions.isSubset(of: Set(state.groups.flatMap(\.positions))),
+              let last = selection.positions.last, let albumID = state.items[last].album?.id else { throw changed }
         let before = try entries(state)
-        let target = state.items[selection.positions]
-        let otherItems = state.items.enumerated().filter { !selection.positions.contains($0.offset) }.map(\.element)
+        let target = selection.positions.map { state.items[$0] }
+        let otherItems = state.items.enumerated().filter { !positions.contains($0.offset) }.map(\.element)
         let matchingURIs = Set(target.flatMap { [$0.uri, $0.alternateURI].compactMap { $0 } })
         guard otherItems.allSatisfy({ item in
             [item.uri, item.alternateURI].compactMap { $0 }.allSatisfy { !matchingURIs.contains($0) }
         }) else {
-            throw AppError.queue("同じ曲のURIがこのアルバムの範囲外にもあります。他の曲が消える可能性があるため、Spotifyでプレイリストを確認してください。")
+            throw AppError.queue("選んだ曲がプレイリスト内の別の位置にもあります。Spotifyで対象の曲を外してください。")
         }
 
         var seen: Set<String> = []
         let uris = target.compactMap(\.uri).filter { seen.insert($0).inserted }
-        var after = before
-        after.removeSubrange(selection.positions)
-        record.change = QueueChange(kind: .remove, playlistID: id, albumID: selection.album.id,
+        let after = before.enumerated().compactMap { positions.contains($0.offset) ? nil : $0.element }
+        record.change = QueueChange(kind: .remove, playlistID: id, albumID: albumID,
                                     before: before, after: after, uris: uris, initialSnapshot: state.snapshot)
         try save(record, account)
         _ = try await resumeChange(&record, account: account)

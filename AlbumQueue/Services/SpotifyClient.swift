@@ -106,15 +106,16 @@ struct SpotifyClient: SpotifyServing, SpotifyPlaybackServing {
         let _: SnapshotDTO = try await write("DELETE", to: url("playlists/\(id)/items"), body: body)
     }
 
-    func play(album: Album) async throws {
-        guard album.id.isSpotifyID else { throw AppError.invalidResponse }
+    func play(trackURIs: [String]) async throws {
+        guard !trackURIs.isEmpty, trackURIs.allSatisfy(\.isSpotifyTrackURI) else { throw AppError.invalidResponse }
+        let body = PlayDTO(uris: trackURIs)
         do {
             do {
-                try await startPlayback(album: album)
+                try await startPlayback(body)
             } catch AppError.notFound {
                 let deviceID = try await activePlaybackDeviceID()
                 do {
-                    try await startPlayback(album: album, deviceID: deviceID)
+                    try await startPlayback(body, deviceID: deviceID)
                 } catch AppError.notFound {
                     throw AppError.service("Spotifyは現在の再生先を認識しましたが、再生を開始できませんでした（HTTP 404）。")
                 }
@@ -128,9 +129,9 @@ struct SpotifyClient: SpotifyServing, SpotifyPlaybackServing {
         try await playbackState()?.playback
     }
 
-    private func startPlayback(album: Album, deviceID: String? = nil) async throws {
+    private func startPlayback(_ body: PlayDTO, deviceID: String? = nil) async throws {
         let parameters = deviceID.map { [URLQueryItem(name: "device_id", value: $0)] } ?? []
-        let request = try jsonRequest("PUT", to: url("me/player/play", parameters), body: PlayDTO(context_uri: album.spotifyURI))
+        let request = try jsonRequest("PUT", to: url("me/player/play", parameters), body: body)
         _ = try await response(for: request)
     }
 
@@ -371,9 +372,7 @@ private struct RemoveDTO: Encodable {
 private struct SnapshotDTO: Decodable { let snapshot_id: String }
 
 private struct PlayDTO: Encodable {
-    struct Offset: Encodable { let position = 0 }
-    let context_uri: String
-    let offset = Offset()
+    let uris: [String]
     let position_ms = 0
 }
 
@@ -398,7 +397,6 @@ private struct PlaybackDeviceDTO: Decodable {
 }
 
 private struct PlaybackDTO: Decodable {
-    struct Context: Decodable { let uri: String? }
     struct Item: Decodable {
         struct Album: Decodable { let id: String? }
         let type: String?
@@ -407,14 +405,13 @@ private struct PlaybackDTO: Decodable {
         let album: Album?
     }
 
-    let context: Context?
     let item: Item?
     let is_playing: Bool?
     let device: PlaybackDeviceDTO?
 
     var playback: SpotifyPlayback? {
         guard let item, item.type == "track", let uri = item.uri, let is_playing else { return nil }
-        return SpotifyPlayback(contextURI: context?.uri, trackURI: uri,
+        return SpotifyPlayback(trackURI: uri,
                                originalTrackURI: item.linked_from?.uri, isPlaying: is_playing, albumID: item.album?.id)
     }
 }

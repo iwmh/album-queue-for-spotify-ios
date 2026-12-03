@@ -2,10 +2,16 @@ import SwiftUI
 
 struct QueueView: View {
     let state: AppState
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var reconnect = false
     @State private var discard = false
-    @State private var finished: QueuedAlbum?
-    @State private var selectedAlbum: QueuedAlbum?
+    @State private var removal: Removal?
+    @State private var playbackAlbumID: String?
+
+    private struct Removal {
+        let selection: QueueRemoval
+        let message: String
+    }
 
     var body: some View {
         List {
@@ -42,6 +48,7 @@ struct QueueView: View {
                 }
             }
         }
+        .environment(\.defaultMinListRowHeight, 34)
         .navigationTitle("次に聴く")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -66,24 +73,15 @@ struct QueueView: View {
         .sheet(isPresented: $reconnect) {
             NavigationStack { ReconnectView(state: state) }
         }
-        .navigationDestination(item: $selectedAlbum) { item in
-            if let playlist = state.queueStatus?.state, playlist.snapshot == item.snapshot,
-               item.positions.lowerBound >= 0, item.positions.upperBound <= playlist.items.count {
-                QueueAlbumView(state: state, album: item, playlist: playlist)
-            } else {
-                ContentUnavailableView("曲一覧を表示できません", systemImage: "music.note.list",
-                                       description: Text("「次に聴く」を更新して、アルバムを選び直してください。"))
-            }
-        }
-        .confirmationDialog("聴き終えたアルバムを外しますか？", isPresented: Binding(
-            get: { finished != nil }, set: { if !$0 { finished = nil } }
-        ), titleVisibility: .visible, presenting: finished) { item in
-            Button("次に聴くから外す", role: .destructive) {
-                finished = nil
-                Task { await state.finish(item) }
+        .confirmationDialog("「次に聴く」から外しますか？", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), titleVisibility: .visible, presenting: removal) { item in
+            Button("\(item.selection.positions.count)曲を外す", role: .destructive) {
+                removal = nil
+                Task { await state.remove(item.selection) }
             }
         } message: { item in
-            Text("「\(item.album.title)」を専用プレイリストから外します。")
+            Text(item.message)
         }
         .confirmationDialog("保留を解除しますか？", isPresented: $discard, titleVisibility: .visible) {
             Button("保留を解除", role: .destructive) { Task { await state.discardPending() } }
@@ -100,6 +98,8 @@ struct QueueView: View {
     private func playlistRows(_ playlist: PlaylistState, pending: Bool) -> some View {
         let groups = playlist.groups
         let playingPosition = playlist.position(of: state.playback)
+        let canPlay = !state.queueBusy && !state.accountBusy && !state.playbackStarting
+        let canRemove = canPlay && !pending
         Section {
             if groups.isEmpty {
                 Text("次に聴くアルバムはありません。")
@@ -107,38 +107,13 @@ struct QueueView: View {
                     .accessibilityIdentifier("emptyQueue")
             }
             ForEach(groups) { item in
-                VStack(alignment: .leading, spacing: 9) {
-                    Button {
-                        selectedAlbum = item
-                        Task { await state.play(item) }
-                    } label: {
-                        HStack {
-                            SpotifyAlbumRow(album: item.album, showsAttribution: false)
-                            Spacer(minLength: 8)
-                            Image(systemName: "play.circle.fill")
-                                .font(.title2)
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(state.queueBusy || state.accountBusy || state.playbackStarting)
-                    .accessibilityLabel("\(item.album.title)を再生")
-                    .accessibilityIdentifier("play-\(item.album.id)")
-                    if let playingPosition, item.positions.contains(playingPosition), let playback = state.playback {
-                        let track = playlist.items[playingPosition].track?.name ?? "曲名不明"
-                        let status = playback.isPlaying ? "再生中" : "一時停止中"
-                        Label("\(status) · \(track)", systemImage: playback.isPlaying ? "speaker.wave.2" : "pause")
-                            .font(.caption)
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    Button("聴き終えた") { finished = item }
-                        .buttonStyle(.borderless)
-                        .disabled(state.queueBusy || state.accountBusy || state.playbackStarting || pending)
-                        .accessibilityLabel("\(item.album.title)を聴き終えた")
-                        .accessibilityIdentifier("finish-\(item.album.id)")
+                albumRow(item, playlist: playlist, canPlay: canPlay, canRemove: canRemove)
+                let multipleDiscs = item.positions.contains { (playlist.items[$0].track?.disc ?? 1) > 1 }
+                ForEach(item.positions, id: \.self) { position in
+                    trackRow(playlist.items[position], position: position, playlist: playlist,
+                             status: playingPosition == position ? playbackLabel : nil,
+                             multipleDiscs: multipleDiscs, canRemove: canRemove)
                 }
-                .padding(.vertical, 5)
             }
             if playlist.items.contains(where: { $0.album == nil }) {
                 Text("アルバムとして表示できない項目はSpotifyで確認できます。")
@@ -150,85 +125,126 @@ struct QueueView: View {
             Link(destination: URL(string: "https://open.spotify.com/")!) { SpotifyAttribution() }
         }
     }
-}
 
-private struct QueueAlbumView: View {
-    let state: AppState
-    let album: QueuedAlbum
-    let playlist: PlaylistState
+    private var playbackLabel: String? {
+        state.playback.map { $0.isPlaying ? "再生中" : "一時停止中" }
+    }
 
-    var body: some View {
-        let tracks = albumTracks
-        let position = playingTrackIndex(in: tracks)
-        let hasMultipleDiscs = tracks.contains { ($0?.disc ?? 1) > 1 }
-        List {
-            Section {
-                SpotifyAlbumRow(album: album.album, showsAttribution: false)
-                if state.playbackStarting {
-                    ProgressView("再生を確認中")
-                } else if let error = state.playbackError {
-                    LoadFailure(message: error) { Task { await state.play(album, manual: true) } }
-                } else if state.playbackUnconfirmed {
-                    LoadFailure(message: "Spotifyで先頭曲の再生を確認できませんでした。再生先の端末を確認してください。") {
-                        Task { await state.play(album, manual: true) }
-                    }
-                } else if state.playbackStatusUnavailable {
-                    Text("Spotifyの再生状況を取得できません。")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Section {
-                ForEach(tracks.indices, id: \.self) { index in
-                    let track = tracks[index]
-                    let status = index == position ? state.playback.map { $0.isPlaying ? "再生中" : "一時停止中" } : nil
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(trackNumber(track, fallback: index + 1, multipleDiscs: hasMultipleDiscs))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 32, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(track?.name ?? "曲名不明")
-                            if let status {
-                                Text(status)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                    .accessibilityIdentifier("nowPlayingTrack")
-                            }
+    private func albumRow(_ album: QueuedAlbum, playlist: PlaylistState,
+                          canPlay: Bool, canRemove: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Button {
+                    playbackAlbumID = album.id
+                    Task { await state.play(album) }
+                } label: {
+                    HStack(spacing: 10) {
+                        AlbumArtwork(url: album.album.artwork, size: 40)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(album.album.title).font(.headline)
+                            Text("\(album.album.artist) · 残り\(album.positions.count)曲")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        Spacer(minLength: 6)
+                        Image(systemName: "play.circle.fill").font(.title3).foregroundStyle(Color.accentColor)
                     }
-                    .listRowBackground(status == nil ? nil : Color.accentColor.opacity(0.12))
+                    .contentShape(Rectangle())
                 }
-            } header: {
-                Text("曲")
-            } footer: {
-                Link(destination: album.album.spotifyURL) { SpotifyAttribution() }
-                    .accessibilityLabel("Spotifyでアルバムを開く")
+                .buttonStyle(.plain)
+                .disabled(!canPlay)
+                .accessibilityLabel("\(album.album.title)の残りの曲を再生")
+                .accessibilityIdentifier("play-\(album.id)")
+
+                Menu {
+                    Button("このアルバムまで外す", systemImage: "minus.circle", role: .destructive) {
+                        selectRemoval(.throughAlbum(album.id), from: playlist,
+                                      message: "一覧の先頭から「\(album.album.title)」の最後の曲までをSpotifyのプレイリストから外します。")
+                    }
+                } label: {
+                    actionIcon()
+                }
+                .buttonStyle(.borderless)
+                .disabled(!canRemove)
+                .accessibilityLabel("\(album.album.title)の操作")
+                .accessibilityIdentifier("album-actions-\(album.id)")
             }
+            if playbackAlbumID == album.id { playbackFeedback(for: album) }
         }
-        .navigationTitle("曲一覧")
-        .navigationBarTitleDisplayMode(.inline)
+        .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 10))
     }
 
-    private var albumTracks: [Track?] {
-        if let loaded = state.playbackAlbum, loaded.album.id == album.album.id {
-            return loaded.tracks.map(Optional.some)
+    @ViewBuilder
+    private func playbackFeedback(for album: QueuedAlbum) -> some View {
+        if state.playbackStarting {
+            ProgressView("再生を確認中")
+        } else if let error = state.playbackError {
+            LoadFailure(message: error) { Task { await state.play(album, manual: true) } }
+        } else if state.playbackUnconfirmed {
+            LoadFailure(message: "Spotifyで残りの曲の再生を確認できませんでした。") {
+                Task { await state.play(album, manual: true) }
+            }
+        } else if state.playbackStatusUnavailable {
+            Text("Spotifyの再生状況を取得できません。").foregroundStyle(.secondary)
         }
-        return playlist.items[album.positions].map(\.track)
     }
 
-    private func playingTrackIndex(in tracks: [Track?]) -> Int? {
-        guard let playback = state.playback else { return nil }
-        let playlistPosition = playlist.position(of: playback)
-        guard playback.isFromAlbum(album.album) || playlistPosition.map(album.positions.contains) == true else { return nil }
-        let matches = tracks.indices.filter { index in
-            let track = tracks[index]
-            return playback.matches(uri: track?.uri, alternateURI: track?.alternateURI)
+    private func trackRow(_ item: PlaylistItem, position: Int, playlist: PlaylistState, status: String?,
+                          multipleDiscs: Bool, canRemove: Bool) -> some View {
+        let name = item.track?.name ?? "曲名不明"
+        let removeThrough = {
+            selectRemoval(.throughTrack(position), from: playlist,
+                          message: "一覧の先頭から曲「\(name)」までをSpotifyのプレイリストから外します。")
         }
-        return matches.count == 1 ? matches.first : nil
+        return HStack(spacing: 8) {
+            Text(trackNumber(item.track, multipleDiscs: multipleDiscs))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 24, alignment: .leading)
+            Text(name).font(.subheadline).lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            Spacer(minLength: 4)
+            if let status {
+                Text(status)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityIdentifier("nowPlayingTrack")
+            }
+            Menu {
+                Button("この曲まで外す", systemImage: "minus.circle", role: .destructive, action: removeThrough)
+                Button("この曲だけ外す", role: .destructive) {
+                    selectRemoval(.onlyTrack(position), from: playlist,
+                                  message: "曲「\(name)」をSpotifyのプレイリストから外します。")
+                }
+            } label: {
+                actionIcon()
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canRemove || item.uri == nil)
+            .accessibilityLabel("\(name)の操作")
+            .accessibilityIdentifier("track-actions-\(position)")
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: 22, bottom: 0, trailing: 10))
+        .listRowBackground(status == nil ? nil : Color.accentColor.opacity(0.12))
+        .swipeActions(allowsFullSwipe: false) {
+            if canRemove, item.uri != nil { Button("ここまで外す", role: .destructive, action: removeThrough) }
+        }
     }
 
-    private func trackNumber(_ track: Track?, fallback: Int, multipleDiscs: Bool) -> String {
-        guard let track, track.number > 0 else { return String(fallback) }
+    private func actionIcon() -> some View {
+        Image(systemName: "ellipsis")
+            .font(.subheadline)
+            .frame(width: 38, height: 34)
+            .contentShape(Rectangle())
+    }
+
+    private func selectRemoval(_ target: QueueRemoval.Target, from playlist: PlaylistState, message: String) {
+        guard let selection = playlist.removal(target) else { return }
+        removal = Removal(selection: selection, message: message)
+    }
+
+    private func trackNumber(_ track: Track?, multipleDiscs: Bool) -> String {
+        guard let track, track.number > 0 else { return "–" }
         return multipleDiscs ? "\(track.disc)–\(track.number)" : String(track.number)
     }
 }

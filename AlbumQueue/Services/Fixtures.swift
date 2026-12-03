@@ -99,10 +99,10 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
 
     func allowManualRetry() {}
 
-    func play(album: Album) throws {
-        guard let uri = try tracks(albumID: album.id).first?.uri else { throw AppError.notFound }
-        currentPlayback = SpotifyPlayback(contextURI: album.spotifyURI, trackURI: uri,
-                                          originalTrackURI: nil, isPlaying: true, albumID: album.id)
+    func play(trackURIs: [String]) throws {
+        guard let uri = trackURIs.first, let item = items.first(where: { $0.uri == uri }) else { throw AppError.notFound }
+        currentPlayback = SpotifyPlayback(trackURI: uri,
+                                          originalTrackURI: nil, isPlaying: true, albumID: item.album?.id)
     }
 
     func playback() -> SpotifyPlayback? { currentPlayback }

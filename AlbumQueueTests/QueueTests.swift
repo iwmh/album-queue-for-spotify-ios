@@ -24,7 +24,7 @@ struct QueueTests {
         #expect(before.groups.map(\.album.id) == [a.id, b.id])
 
         await api.loseNextRemovalResponse()
-        try await queue.finish(try #require(before.groups.first), account: account)
+        try await queue.remove(try #require(before.removal(.throughAlbum(a.id))), account: account)
         #expect(await api.removalCounts == [100, 3])
         let saved = await api.savedAlbums()
         #expect(saved == [a])
@@ -101,7 +101,7 @@ struct QueueTests {
         #expect(try await relaunched.add(QueueFixture.b, account: account) == .added)
 
         let withAlbum = try await relaunched.refresh(account: account)
-        try await relaunched.finish(try #require(withAlbum.state?.groups.first), account: account)
+        try await relaunched.remove(try #require(withAlbum.state?.removal(.throughAlbum(QueueFixture.b.id))), account: account)
         #expect(await api.removalCounts == [2])
 
         await api.setDedicatedPublicFlag(false)
@@ -137,16 +137,65 @@ struct QueueTests {
         #expect(fresh.state?.items.last?.uri == "spotify:track:outside")
     }
 
-    @Test func repeatedURIOutsideGroupCannotBeRemoved() async throws {
+    @Test func removingOneCopyOfTheSamePlaylistURIIsRefused() async throws {
         let api = QueueFixture()
         let queue = QueueCoordinator(api: api, file: nil)
         _ = try await queue.add(QueueFixture.b, account: QueueFixture.account)
         try await api.append(["spotify:track:a1", "spotify:track:b1"], to: "dedicated")
         let refreshed = try await queue.refresh(account: QueueFixture.account)
-        #expect(refreshed.state?.groups.map(\.album.id) == ["b", "a", "b"])
-        let first = try #require(refreshed.state?.groups.first)
-        await #expect(throws: AppError.self) { try await queue.finish(first, account: QueueFixture.account) }
+        #expect(refreshed.state?.groups.map(\.album.id) == ["b", "a"])
+        let first = try #require(refreshed.state?.removal(.onlyTrack(0)))
+        await #expect(throws: AppError.self) {
+            try await queue.remove(first, account: QueueFixture.account)
+        }
         #expect(await api.removalCounts.isEmpty)
+    }
+
+    @Test func groupsInterleavedTracksInAlbumOrderAndRemovesOnlyTheChosenTrack() async throws {
+        let api = QueueFixture()
+        let account = QueueFixture.account
+        let playlist = try await api.createPlaylist(marker: "fixture")
+        try await api.append(["spotify:track:b2", "spotify:track:a1", "spotify:track:b1"], to: playlist.id)
+        let journal = temporaryJournal()
+        defer { try? FileManager.default.removeItem(at: journal.deletingLastPathComponent()) }
+        let queue = QueueCoordinator(api: api, file: journal)
+        let initial = try await queue.reconnect(to: playlist.id, account: account)
+        let album = try #require(initial.groups.first)
+        #expect(initial.groups.map(\.id) == ["b", "a"])
+        #expect(album.positions == [2, 0])
+
+        try await queue.remove(try #require(initial.removal(.onlyTrack(2))), account: account)
+        let relaunched = QueueCoordinator(api: api, file: journal)
+        let latest = try await relaunched.refresh(account: account)
+        #expect(latest.state?.items.compactMap(\.uri) == ["spotify:track:b2", "spotify:track:a1"])
+        #expect(latest.state?.groups.first?.positions == [0])
+        #expect(await api.removalCounts == [1])
+        #expect(try await relaunched.add(QueueFixture.b, account: account) == .alreadyQueued)
+    }
+
+    @Test func removalThroughTrackOrAlbumUsesDisplayedOrderAndRejectsStaleSelections() async throws {
+        let api = QueueFixture()
+        let account = QueueFixture.account
+        let playlist = try await api.createPlaylist(marker: "fixture")
+        try await api.append(["spotify:track:b2", "spotify:track:a1", "spotify:track:b1",
+                              "spotify:track:a2", "spotify:track:deluxe1"], to: playlist.id)
+        let queue = QueueCoordinator(api: api, file: nil)
+        let initial = try await queue.reconnect(to: playlist.id, account: account)
+        let throughTrack = try #require(initial.removal(.throughTrack(1)))
+        let throughAlbum = try #require(initial.removal(.throughAlbum(QueueFixture.a.id)))
+        #expect(throughTrack.positions == [2, 0, 1])
+        #expect(throughAlbum.positions == [2, 0, 1, 3])
+
+        try await queue.remove(throughTrack, account: account)
+        let refreshed = try await queue.refresh(account: account)
+        let remaining = try #require(refreshed.state)
+        #expect(remaining.items.compactMap(\.uri) == ["spotify:track:a2", "spotify:track:deluxe1"])
+        await #expect(throws: AppError.self) { try await queue.remove(throughAlbum, account: account) }
+
+        try await queue.remove(try #require(remaining.removal(.throughAlbum(QueueFixture.a.id))), account: account)
+        let finished = try await queue.refresh(account: account)
+        #expect(finished.state?.items.compactMap(\.uri) == ["spotify:track:deluxe1"])
+        #expect(await api.removalCounts == [3, 1])
     }
 
     @Test func unavailableTracksDoNotCreateOrAppend() async throws {
@@ -259,9 +308,9 @@ actor QueueFixture: SpotifyServing {
         let failure = appendFailure?.0 == appendCounts.count ? appendFailure : nil
         if failure?.1 == false { throw URLError(.timedOut) }
         items += uris.map { uri in
-            PlaylistItem(uri: uri, alternateURI: nil, album: Self.editions.first {
-                uri.hasPrefix("spotify:track:\($0.id)")
-            })
+            let album = Self.editions.first { uri.hasPrefix("spotify:track:\($0.id)") }
+            let track = album.flatMap { Self.orderedTracks(for: $0).first { $0.uri == uri } }
+            return PlaylistItem(uri: uri, alternateURI: nil, album: album, track: track)
         }
         version += 1
         if failure != nil { throw URLError(.timedOut) }

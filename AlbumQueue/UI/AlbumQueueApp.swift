@@ -248,7 +248,12 @@ struct SpotifyAttribution: View {
 
 struct AlbumArtwork: View {
     let url: URL?
-    @ScaledMetric(relativeTo: .body) private var size = 56.0
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 56
+
+    init(url: URL?, size: CGFloat = 56) {
+        self.url = url
+        self._size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+    }
 
     var body: some View {
         ZStack {
