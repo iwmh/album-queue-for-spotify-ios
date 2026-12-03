@@ -1,10 +1,17 @@
 import Foundation
 import Observation
 
+struct DiscoveryAddResult {
+    var added: Set<String> = []
+    var alreadyQueued: Set<String> = []
+    var failures: [String] = []
+    var stoppedEarly = false
+}
+
 @MainActor
 @Observable
 final class AppState {
-    enum Tab: Hashable { case new, queue }
+    enum Tab: Hashable { case new, discovery, queue }
 
     let spotify: any SpotifyServing
     let musicBrainz: any MusicBrainzServing
@@ -15,6 +22,7 @@ final class AppState {
     var tab: Tab = .new
     var account: SpotifyAccount?
     var queueStatus: QueueStatus?
+    private(set) var discoveryStatus: QueueStatus?
     var accountBusy = false
     private(set) var checkedSavedSession = false
     var queueBusy = false
@@ -44,7 +52,8 @@ final class AppState {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("-fixture") {
             let fixture = FixtureSpotify(connected: !arguments.contains("-fixture-signed-out"),
-                                         hasPublicPlaylist: arguments.contains("-fixture-public-playlist"))
+                                         hasPublicPlaylist: arguments.contains("-fixture-public-playlist"),
+                                         hasDiscoveryPlaylist: arguments.contains("-fixture-discovery-playlist"))
             return AppState(spotify: fixture, musicBrainz: FixtureMusicBrainz(), signingIn: fixture,
                             queue: QueueCoordinator(api: fixture, file: nil), player: fixture)
         }
@@ -73,6 +82,7 @@ final class AppState {
             account = try await spotify.account()
             accountError = nil
             await refreshQueue()
+            if tab == .discovery { await refreshQueue(slot: .discovery) }
         } catch AppError.signInRequired {
             accountError = nil
         } catch where !Task.isCancelled {
@@ -90,7 +100,9 @@ final class AppState {
                 account = try await spotify.account()
                 accountError = nil
                 queueStatus = nil
+                discoveryStatus = nil
                 await refreshQueue()
+                if tab == .discovery { await refreshQueue(slot: .discovery) }
             }
         } catch {
             show(error)
@@ -106,18 +118,19 @@ final class AppState {
             account = nil
             accountError = nil
             queueStatus = nil
+            discoveryStatus = nil
             resetPlayback()
         } catch {
             show(error)
         }
     }
 
-    func refreshQueue(manual: Bool = false) async {
+    func refreshQueue(manual: Bool = false, slot: PlaylistSlot = .queue) async {
         guard let account, !queueBusy, !playbackStarting else { return }
         queueBusy = true
         defer { queueBusy = false }
         if manual { await spotify.allowManualRetry() }
-        await syncQueue(account)
+        await syncQueue(account, slot: slot)
     }
 
     func play(_ album: QueuedAlbum, manual: Bool = false) async {
@@ -184,25 +197,57 @@ final class AppState {
         await syncQueue(account, preservingNotice: true)
     }
 
-    func remove(_ selection: QueueRemoval) async {
+    func addDiscoveredAlbums(_ albums: [Album]) async -> DiscoveryAddResult? {
+        guard let account, let sourceID = discoveryStatus?.state?.playlist.id,
+              !albums.isEmpty, !accountBusy, !queueBusy, !playbackStarting,
+              queueStatus?.pending != true, discoveryStatus?.pending != true else { return nil }
+        queueBusy = true
+        defer { queueBusy = false }
+        var outcome = DiscoveryAddResult()
+        for (index, album) in albums.enumerated() {
+            if Task.isCancelled { break }
+            do {
+                switch try await queue.add(album, account: account, discoverySourceID: sourceID) {
+                case .added: outcome.added.insert(album.id)
+                case .alreadyQueued: outcome.alreadyQueued.insert(album.id)
+                }
+            } catch AppError.unavailable(let tracks) {
+                outcome.failures.append("「\(album.title)」\n\(tracks.first ?? "全曲を追加できませんでした。")")
+            } catch AppError.signInRequired {
+                show(AppError.signInRequired)
+                break
+            } catch where !Task.isCancelled {
+                outcome.failures.append("「\(album.title)」\n\(error.localizedDescription)")
+                outcome.stoppedEarly = index < albums.count - 1
+                break
+            } catch {
+                break
+            }
+        }
+        await syncQueue(account, preservingNotice: true)
+        await syncQueue(account, slot: .discovery)
+        return outcome
+    }
+
+    func remove(_ selection: QueueRemoval, slot: PlaylistSlot = .queue) async {
         guard let account, !queueBusy, !playbackStarting else { return }
         queueBusy = true
         defer { queueBusy = false }
         do {
-            try await queue.remove(selection, account: account)
+            try await queue.remove(selection, account: account, slot: slot)
         } catch {
             show(error)
         }
-        await syncQueue(account, preservingNotice: true)
+        await syncQueue(account, preservingNotice: true, slot: slot)
     }
 
-    func reconnect(_ id: String) async -> Bool {
+    func reconnect(_ id: String, slot: PlaylistSlot = .queue) async -> Bool {
         guard let account, !queueBusy, !playbackStarting else { return false }
         queueBusy = true
         defer { queueBusy = false }
         do {
-            let state = try await queue.reconnect(to: id, account: account)
-            queueStatus = QueueStatus(state: state, operation: nil, recoveryMessage: nil)
+            let state = try await queue.reconnect(to: id, account: account, slot: slot)
+            setStatus(QueueStatus(state: state, operation: nil, recoveryMessage: nil), for: slot)
             return true
         } catch {
             show(error)
@@ -210,13 +255,13 @@ final class AppState {
         }
     }
 
-    func discardPending() async {
+    func discardPending(slot: PlaylistSlot = .queue) async {
         guard let account, !queueBusy, !playbackStarting else { return }
         queueBusy = true
         defer { queueBusy = false }
         do {
-            try await queue.discardPending(account: account)
-            await syncQueue(account)
+            try await queue.discardPending(account: account, slot: slot)
+            await syncQueue(account, slot: slot)
         } catch {
             show(error)
         }
@@ -227,6 +272,7 @@ final class AppState {
         if case AppError.signInRequired = error {
             account = nil
             queueStatus = nil
+            discoveryStatus = nil
             accountError = error.localizedDescription
             resetPlayback()
         }
@@ -266,16 +312,25 @@ final class AppState {
         } catch {}
     }
 
-    private func syncQueue(_ account: SpotifyAccount, preservingNotice: Bool = false) async {
+    private func setStatus(_ status: QueueStatus, for slot: PlaylistSlot) {
+        switch slot {
+        case .queue: queueStatus = status
+        case .discovery: discoveryStatus = status
+        }
+    }
+
+    private func syncQueue(_ account: SpotifyAccount, preservingNotice: Bool = false, slot: PlaylistSlot = .queue) async {
         guard self.account?.id == account.id else { return }
         do {
-            queueStatus = try await queue.refresh(account: account, resume: !preservingNotice)
+            let status = try await queue.refresh(account: account, resume: !preservingNotice, slot: slot)
+            setStatus(status, for: slot)
         } catch {
             if !preservingNotice || (notice == nil && unavailableTracks.isEmpty) {
                 show(error)
             } else if case AppError.signInRequired = error {
                 self.account = nil
                 queueStatus = nil
+                discoveryStatus = nil
                 accountError = error.localizedDescription
                 resetPlayback()
             }

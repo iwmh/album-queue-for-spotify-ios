@@ -71,7 +71,7 @@ struct QueueTests {
         #expect(status.state == nil)
         await #expect(throws: AppError.self) { try await queue.add(QueueFixture.a, account: QueueFixture.account) }
         #expect(await api.creationCount == 1)
-        let options = try await queue.reconnectOptions(account: QueueFixture.account)
+        let options = try await queue.ownedPlaylists(account: QueueFixture.account)
         #expect(options.map(\.id) == ["unrelated", "public", "unknown", "shared"])
         let reconnected = try await queue.reconnect(to: "unrelated", account: QueueFixture.account)
         #expect(reconnected.playlist.id == "unrelated")
@@ -137,6 +137,31 @@ struct QueueTests {
         #expect(fresh.state?.items.last?.uri == "spotify:track:outside")
     }
 
+    @Test func refreshReusesPlaylistItemsUntilThatPlaylistChanges() async throws {
+        let api = QueueFixture()
+        let account = QueueFixture.account
+        let queue = QueueCoordinator(api: api, file: nil)
+        let playlist = try await api.createPlaylist(marker: "fixture")
+        await api.addOutside(uri: "spotify:track:a1", album: QueueFixture.a)
+        await api.seedDiscovery([PlaylistItem(uri: "spotify:track:b1", alternateURI: nil, album: QueueFixture.b)])
+        _ = try await queue.reconnect(to: playlist.id, account: account)
+        _ = try await queue.reconnect(to: "unrelated", account: account, slot: .discovery)
+
+        await api.setDedicatedPublicFlag(true)
+        let unchangedQueue = try await queue.refresh(account: account)
+        #expect(unchangedQueue.state?.playlist.isPublic == true)
+        #expect(unchangedQueue.state?.items.compactMap(\.uri) == ["spotify:track:a1"])
+        let unchangedDiscovery = try await queue.refresh(account: account, slot: .discovery)
+        #expect(unchangedDiscovery.state?.items.compactMap(\.uri) == ["spotify:track:b1"])
+        #expect(await api.playlistItemReads == [playlist.id: 1, "unrelated": 1])
+
+        await api.addOutside(uri: "spotify:track:a2", album: QueueFixture.a)
+        let editedQueue = try await queue.refresh(account: account)
+        #expect(editedQueue.state?.items.compactMap(\.uri) == ["spotify:track:a1", "spotify:track:a2"])
+        _ = try await queue.refresh(account: account, slot: .discovery)
+        #expect(await api.playlistItemReads == [playlist.id: 2, "unrelated": 1])
+    }
+
     @Test func removingOneCopyOfTheSamePlaylistURIIsRefused() async throws {
         let api = QueueFixture()
         let queue = QueueCoordinator(api: api, file: nil)
@@ -198,6 +223,40 @@ struct QueueTests {
         #expect(await api.removalCounts == [3, 1])
     }
 
+    @Test func discoverySourcePersistsIndependentlyAndClearingItLeavesThePlaybackQueueIntact() async throws {
+        let api = QueueFixture()
+        let account = QueueFixture.account
+        let journal = temporaryJournal()
+        defer { try? FileManager.default.removeItem(at: journal.deletingLastPathComponent()) }
+        let original = QueueCoordinator(api: api, file: journal)
+        #expect(try await original.add(QueueFixture.b, account: account) == .added)
+        let seeded = [QueueFixture.a, QueueFixture.b].map { album in
+            PlaylistItem(uri: "spotify:track:\(album.id)1", alternateURI: nil, album: album)
+        }
+        await api.seedDiscovery(seeded)
+        _ = try await original.reconnect(to: "unrelated", account: account, slot: .discovery)
+
+        let relaunched = QueueCoordinator(api: api, file: journal)
+        let source = try #require(try await relaunched.refresh(account: account, slot: .discovery).state)
+        #expect(source.playlist.id == "unrelated")
+        let otherAccount = SpotifyAccount(id: "isolated", userID: "anotherUser", name: "Other")
+        #expect(try await relaunched.refresh(account: otherAccount, slot: .discovery).state == nil)
+        #expect(!(try await relaunched.ownedPlaylists(account: account, slot: .discovery)).contains { $0.id == "dedicated" })
+        await #expect(throws: AppError.self) { try await relaunched.reconnect(to: "unrelated", account: account) }
+        await #expect(throws: AppError.self) { try await relaunched.reconnect(to: "dedicated", account: account, slot: .discovery) }
+
+        let range = try #require(source.removal(.throughAlbum(QueueFixture.a.id)))
+        await api.loseNextRemovalResponse()
+        try await relaunched.remove(range, account: account, slot: .discovery)
+        #expect(try await relaunched.refresh(account: account, slot: .discovery).state?.items.compactMap(\.uri) == ["spotify:track:b1"])
+        #expect(try await relaunched.refresh(account: account).state?.items.compactMap(\.uri) == ["spotify:track:b1", "spotify:track:b2"])
+        #expect(await api.removalCounts == [1])
+
+        _ = try await relaunched.reconnect(to: "public", account: account, slot: .discovery)
+        #expect(try await relaunched.refresh(account: account, slot: .discovery).state?.playlist.id == "public")
+        #expect(try await relaunched.refresh(account: account).state?.playlist.id == "dedicated")
+    }
+
     @Test func unavailableTracksDoNotCreateOrAppend() async throws {
         let api = QueueFixture()
         await api.restrictNextAlbum()
@@ -210,6 +269,72 @@ struct QueueTests {
         }
         #expect(await api.creationCount == 0)
         #expect(await api.appendCounts.isEmpty)
+    }
+
+    @Test func discoveryCleanupOnlyRemovesTracksFromNewlyQueuedAlbums() async throws {
+        let api = QueueFixture()
+        let account = QueueFixture.account
+        let queue = QueueCoordinator(api: api, file: nil)
+        let a = QueueFixture.a
+        let b = QueueFixture.b
+        let deluxe = QueueFixture.editions[2]
+        let a1 = PlaylistItem(uri: "spotify:track:a1", alternateURI: nil, album: a)
+        let a3 = PlaylistItem(uri: "spotify:track:a3", alternateURI: nil, album: a)
+        let b1 = PlaylistItem(uri: "spotify:track:b1", alternateURI: nil, album: b)
+        let deluxe1 = PlaylistItem(uri: "spotify:track:deluxe1", alternateURI: nil, album: deluxe)
+        await api.seedDiscovery([b1, a1, deluxe1, a3, a1])
+        _ = try await queue.reconnect(to: "unrelated", account: account, slot: .discovery)
+        #expect(try await queue.add(b, account: account) == .added)
+        #expect(try await queue.add(b, account: account, discoverySourceID: "unrelated") == .alreadyQueued)
+        #expect(try await queue.add(a, account: account, discoverySourceID: "unrelated") == .added)
+        await api.restrictNextAlbum()
+        await #expect(throws: AppError.self) {
+            try await queue.add(deluxe, account: account, discoverySourceID: "unrelated")
+        }
+
+        let source = try await queue.refresh(account: account, slot: .discovery)
+        #expect(!source.pending)
+        #expect(source.state?.items.compactMap(\.uri) == ["spotify:track:b1", "spotify:track:deluxe1"])
+        #expect(await api.removalCounts == [2])
+        let destination = try await queue.refresh(account: account)
+        #expect(destination.state?.items.compactMap(\.uri) ==
+            (QueueFixture.orderedTracks(for: b) + QueueFixture.orderedTracks(for: a)).compactMap(\.uri))
+        #expect(await api.playlistItemReads == ["dedicated": 4, "unrelated": 2])
+    }
+
+    @Test func discoveryCleanupRecoversAfterUnconfirmedAppendAndRemoval() async throws {
+        let api = QueueFixture()
+        let account = QueueFixture.account
+        let file = temporaryJournal()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let first = QueueCoordinator(api: api, file: file)
+        let a = QueueFixture.a
+        await api.seedDiscovery([
+            PlaylistItem(uri: "spotify:track:a1", alternateURI: nil, album: a),
+            PlaylistItem(uri: "spotify:track:b1", alternateURI: nil, album: QueueFixture.b)
+        ])
+        _ = try await first.reconnect(to: "unrelated", account: account, slot: .discovery)
+        await api.failAppend(number: 2, applying: false)
+        await #expect(throws: AppError.self) {
+            try await first.add(a, account: account, discoverySourceID: "unrelated")
+        }
+        let untouched = try await first.refresh(account: account, slot: .discovery)
+        #expect(untouched.state?.items.compactMap(\.uri) == ["spotify:track:a1", "spotify:track:b1"])
+        #expect(await api.removalCounts.isEmpty)
+
+        let second = QueueCoordinator(api: api, file: file, uncertaintyDelay: 0)
+        #expect(try await second.refresh(account: account).state?.items.count == 103)
+        await api.loseNextRemovalResponse(applies: false)
+        let pending = try await second.refresh(account: account, slot: .discovery)
+        #expect(pending.pending)
+        #expect(pending.state?.items.count == 2)
+
+        let third = QueueCoordinator(api: api, file: file, uncertaintyDelay: 0)
+        let recovered = try await third.refresh(account: account, slot: .discovery)
+        #expect(!recovered.pending)
+        #expect(recovered.state?.items.compactMap(\.uri) == ["spotify:track:b1"])
+        #expect(await api.removalCounts == [1, 1])
+        #expect(await api.appendCounts == [100, 3, 3])
     }
 
     private func temporaryJournal() -> URL {
@@ -236,21 +361,28 @@ actor QueueFixture: SpotifyServing {
     private var dedicatedPublicFlag: Bool? = false
     private var version = 0
     private var items: [PlaylistItem] = []
+    private var discoveryItems: [PlaylistItem] = []
+    private var discoveryVersion = 0
     private var appendFailure: (Int, Bool)?
     private var createFailure: Bool?
-    private var removeFailure = false
+    private var removeFailure: Bool?
     private var restricted = false
     private(set) var appendCounts: [Int] = []
     private(set) var removalCounts: [Int] = []
     private(set) var creationCount = 0
+    private(set) var playlistItemReads: [String: Int] = [:]
     let favoriteURIs = ["spotify:track:a1"]
     var itemCount: Int { items.count }
 
     func failAppend(number: Int, applying: Bool) { appendFailure = (number, applying) }
     func loseNextCreateResponse(applies: Bool) { createFailure = applies }
-    func loseNextRemovalResponse() { removeFailure = true }
+    func loseNextRemovalResponse(applies: Bool = true) { removeFailure = applies }
     func restrictNextAlbum() { restricted = true }
     func setDedicatedPublicFlag(_ isPublic: Bool?) { dedicatedPublicFlag = isPublic }
+    func seedDiscovery(_ items: [PlaylistItem]) {
+        discoveryItems = items
+        discoveryVersion += 1
+    }
     func addOutside(uri: String, album: Album) {
         items.append(PlaylistItem(uri: uri, alternateURI: nil, album: album))
         version += 1
@@ -288,6 +420,8 @@ actor QueueFixture: SpotifyServing {
 
     func playlistItems(id: String) throws -> [PlaylistItem] {
         _ = try playlist(id: id)
+        playlistItemReads[id, default: 0] += 1
+        if id == "unrelated" { return discoveryItems }
         return id == "dedicated" ? items : []
     }
 
@@ -317,20 +451,25 @@ actor QueueFixture: SpotifyServing {
     }
 
     func remove(_ uris: [String], from id: String, snapshot: String) throws {
-        guard id == "dedicated", snapshot == String(version) else { throw AppError.forbidden }
+        guard (id == "dedicated" || id == "unrelated"), try playlist(id: id).snapshot == snapshot else { throw AppError.forbidden }
         removalCounts.append(uris.count)
-        items.removeAll { $0.uri.map(uris.contains) == true }
-        version += 1
-        if removeFailure {
-            removeFailure = false
-            throw URLError(.timedOut)
+        let failure = removeFailure
+        removeFailure = nil
+        if failure == false { throw URLError(.timedOut) }
+        if id == "unrelated" {
+            discoveryItems.removeAll { $0.uri.map(uris.contains) == true }
+            discoveryVersion += 1
+        } else {
+            items.removeAll { $0.uri.map(uris.contains) == true }
+            version += 1
         }
+        if failure == true { throw URLError(.timedOut) }
     }
     func allowManualRetry() {}
 
     private func playlistObject(_ id: String, marker: String? = nil, isPublic: Bool? = false,
                                 ownerID: String = account.userID, collaborative: Bool = false) -> Playlist {
         Playlist(id: id, name: "次に聴く", description: marker, ownerID: ownerID,
-                 isPublic: isPublic, collaborative: collaborative, snapshot: String(version))
+                 isPublic: isPublic, collaborative: collaborative, snapshot: String(id == "unrelated" ? discoveryVersion : version))
     }
 }

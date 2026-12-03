@@ -13,11 +13,21 @@ struct QueueStatus: Sendable {
     var pending: Bool { operation != nil }
 }
 
+enum PlaylistSlot: Hashable, Sendable {
+    case queue, discovery
+
+    var title: String { self == .queue ? "次に聴く" : "発掘" }
+    fileprivate var id: WritableKeyPath<QueueRecord, String?> { self == .queue ? \.playlistID : \.discoveryPlaylistID }
+    fileprivate var change: WritableKeyPath<QueueRecord, QueueChange?> { self == .queue ? \.change : \.discoveryChange }
+    fileprivate var other: Self { self == .queue ? .discovery : .queue }
+}
+
 actor QueueCoordinator {
     private let api: any SpotifyServing
     private let file: URL?
     private let uncertaintyDelay: TimeInterval
     private var records: [String: QueueRecord]?
+    private var cachedStates: [String: [PlaylistSlot: PlaylistState]] = [:]
     private var busy = false
 
     init(api: any SpotifyServing, file: URL?, uncertaintyDelay: TimeInterval = 30) {
@@ -26,39 +36,50 @@ actor QueueCoordinator {
         self.uncertaintyDelay = uncertaintyDelay
     }
 
-    func refresh(account: SpotifyAccount, resume: Bool = true) async throws -> QueueStatus {
+    func refresh(account: SpotifyAccount, resume: Bool = true, slot: PlaylistSlot = .queue) async throws -> QueueStatus {
         try begin()
         defer { busy = false }
         var record = try load(account)
         var message: String?
-        if resume && (record.creation != nil || record.change != nil) {
+        if resume && ((slot == .queue && record.creation != nil) || record.hasPendingChange(in: slot)) {
             do {
-                try await recoverCreation(&record, account: account)
-                if record.change != nil { _ = try await resumeChange(&record, account: account) }
+                if slot == .queue { try await recoverCreation(&record, account: account) }
+                var recoveredState: PlaylistState?
+                if record[keyPath: slot.change] != nil {
+                    recoveredState = try await resumeChange(&record, account: account, slot: slot)
+                }
+                if slot == .discovery, let state = try await cleanUpDiscoveredAlbums(&record, account: account) {
+                    recoveredState = state
+                }
+                if let recoveredState {
+                    return QueueStatus(state: recoveredState, operation: nil, recoveryMessage: nil)
+                }
             } catch AppError.signInRequired {
                 throw AppError.signInRequired
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                record = try load(account)
                 message = error.localizedDescription
             }
         }
-        let operation: QueueStatus.Operation? = record.creation != nil ? .creation
-            : record.change != nil ? .change : nil
+        let operation: QueueStatus.Operation? = slot == .queue && record.creation != nil ? .creation
+            : record.hasPendingChange(in: slot) ? .change : nil
         if operation != nil && message == nil {
-            message = "更新が保留中です。「次に聴く」を更新してSpotifyの反映状況を確認してください。"
+            message = "更新が保留中です。「\(slot.title)」を更新してSpotifyの反映状況を確認してください。"
         }
-        guard let id = record.playlistID else {
+        guard let id = record[keyPath: slot.id] else {
             return QueueStatus(state: nil, operation: operation, recoveryMessage: message)
         }
         do {
-            let state = try await stableState(id, account: account)
+            let state = try await stableState(id, account: account, slot: slot)
             return QueueStatus(state: state, operation: operation, recoveryMessage: message)
         } catch AppError.notFound where operation == nil {
-            record.playlistID = nil
+            record[keyPath: slot.id] = nil
             try save(record, account)
+            cachedStates[account.id]?[slot] = nil
             return QueueStatus(state: nil, operation: nil,
-                               recoveryMessage: "接続していたプレイリストが見つかりません。既存のリストに再接続できます。")
+                               recoveryMessage: "接続していたプレイリストが見つかりません。別のリストを選んでください。")
         } catch AppError.playlistIneligible {
             return QueueStatus(state: nil, operation: operation, recoveryMessage: AppError.playlistIneligible.localizedDescription)
         } catch AppError.signInRequired {
@@ -68,55 +89,64 @@ actor QueueCoordinator {
         }
     }
 
-    func reconnectOptions(account: SpotifyAccount) async throws -> [Playlist] {
-        try await api.playlists().filter { $0.isOwned(by: account) }
+    func ownedPlaylists(account: SpotifyAccount, slot: PlaylistSlot = .queue) async throws -> [Playlist] {
+        let playlists = try await api.playlists()
+        let otherID = try load(account)[keyPath: slot.other.id]
+        return playlists.filter { $0.isOwned(by: account) && $0.id != otherID }
     }
 
-    func reconnect(to id: String, account: SpotifyAccount) async throws -> PlaylistState {
+    func reconnect(to id: String, account: SpotifyAccount, slot: PlaylistSlot = .queue) async throws -> PlaylistState {
         try begin()
         defer { busy = false }
         var record = try load(account)
-        guard record.change == nil else { throw unresolved }
-        let state = try await stableState(id, account: account)
-        record.playlistID = id
-        record.creation = nil
+        guard !record.hasPendingChange(in: slot) else { throw unresolved(for: slot) }
+        if slot == .discovery, record.change?.discoverySourceID != nil { throw unresolved(for: .queue) }
+        guard record[keyPath: slot.other.id] != id else {
+            throw AppError.queue("そのプレイリストは「\(slot.other.title)」で使っています。別のリストを選んでください。")
+        }
+        let state = try await stableState(id, account: account, slot: slot)
+        record[keyPath: slot.id] = id
+        if slot == .queue { record.creation = nil }
         try save(record, account)
         return state
     }
 
-    func discardPending(account: SpotifyAccount) async throws {
+    func discardPending(account: SpotifyAccount, slot: PlaylistSlot = .queue) async throws {
         try begin()
         defer { busy = false }
         var record = try load(account)
-        if let creation = record.creation {
+        if slot == .queue, let creation = record.creation {
             try waitForPossibleWrite(since: creation.sentAt)
             let matches = try await matchingPlaylists(marker: creation.marker, account: account)
-            guard matches.count <= 1 else { throw unresolved }
-            if let match = matches.first { record.playlistID = match.id }
+            guard matches.count <= 1 else { throw unresolved(for: slot) }
+            if let match = matches.first, match.id != record.discoveryPlaylistID { record.playlistID = match.id }
             record.creation = nil
         }
-        if let attempt = record.change?.attempt { try waitForPossibleWrite(since: attempt.sentAt) }
-        record.change = nil
+        if let attempt = record[keyPath: slot.change]?.attempt { try waitForPossibleWrite(since: attempt.sentAt) }
+        record[keyPath: slot.change] = nil
+        if slot == .discovery { record.discoveredAlbumsToRemove = nil }
         try save(record, account)
     }
 
-    func add(_ album: Album, account: SpotifyAccount) async throws -> AddResult {
+    func add(_ album: Album, account: SpotifyAccount, discoverySourceID: String? = nil) async throws -> AddResult {
         try begin()
         defer { busy = false }
         var record = try load(account)
+        if let discoverySourceID {
+            guard record.discoveryPlaylistID == discoverySourceID,
+                  record.playlistID != discoverySourceID else { throw changed(for: .discovery) }
+            guard record.discoveryChange == nil else { throw unresolved(for: .discovery) }
+        }
         try await recoverCreation(&record, account: account)
         if let previous = record.change {
             _ = try await resumeChange(&record, account: account)
             if previous.kind == .append && previous.albumID == album.id { return .added }
         }
 
-        let existing: PlaylistState?
-        if let id = record.playlistID {
+        let existingID = record.playlistID
+        if let id = existingID {
             let state = try await stableState(id, account: account)
             if state.items.contains(where: { $0.album?.id == album.id }) { return .alreadyQueued }
-            existing = state
-        } else {
-            existing = nil
         }
 
         let tracks = try await api.tracks(albumID: album.id).sorted { ($0.disc, $0.number) < ($1.disc, $1.number) }
@@ -131,8 +161,8 @@ actor QueueCoordinator {
         guard unavailable.isEmpty else { throw AppError.unavailable(unavailable) }
 
         let state: PlaylistState
-        if let existing {
-            state = try await stableState(existing.playlist.id, account: account)
+        if let id = existingID {
+            state = try await stableState(id, account: account)
             if state.items.contains(where: { $0.album?.id == album.id }) { return .alreadyQueued }
         } else {
             state = try await create(&record, account: account)
@@ -141,25 +171,52 @@ actor QueueCoordinator {
         let uris = tracks.compactMap(\.uri)
         let after = before + uris.map { Entry(uri: $0, albumID: album.id) }
         record.change = QueueChange(kind: .append, playlistID: state.playlist.id, albumID: album.id,
-                                    before: before, after: after, uris: uris, initialSnapshot: state.snapshot)
+                                    before: before, after: after, uris: uris, initialSnapshot: state.snapshot,
+                                    discoverySourceID: discoverySourceID)
         try save(record, account)
-        _ = try await resumeChange(&record, account: account)
+        _ = try await resumeChange(&record, account: account, initialState: state)
         return .added
     }
 
-    func remove(_ selection: QueueRemoval, account: SpotifyAccount) async throws {
+    func remove(_ selection: QueueRemoval, account: SpotifyAccount, slot: PlaylistSlot = .queue) async throws {
         try begin()
         defer { busy = false }
         var record = try load(account)
-        guard record.change == nil, record.creation == nil else { throw unresolved }
-        guard let id = record.playlistID, id == selection.playlistID else { throw changed }
-        let state = try await stableState(id, account: account)
+        guard !record.hasPendingChange(in: slot), slot != .queue || record.creation == nil else {
+            throw unresolved(for: slot)
+        }
+        guard let id = record[keyPath: slot.id], id == selection.playlistID,
+              id != record[keyPath: slot.other.id] else { throw changed(for: slot) }
+        let state = try await stableState(id, account: account, slot: slot)
         let positions = Set(selection.positions)
         guard selection.snapshot == state.snapshot, !positions.isEmpty,
-              positions.isSubset(of: Set(state.groups.flatMap(\.positions))),
-              let last = selection.positions.last, let albumID = state.items[last].album?.id else { throw changed }
+              positions.isSubset(of: Set(state.groups.flatMap(\.positions))) else { throw changed(for: slot) }
+        record[keyPath: slot.change] = try removalChange(positions: selection.positions, from: state)
+        try save(record, account)
+        _ = try await resumeChange(&record, account: account, slot: slot, initialState: state)
+    }
+
+    private func cleanUpDiscoveredAlbums(_ record: inout QueueRecord, account: SpotifyAccount) async throws -> PlaylistState? {
+        guard let albums = record.discoveredAlbumsToRemove, !albums.isEmpty else { return nil }
+        guard let id = record.discoveryPlaylistID, id != record.playlistID else { throw changed(for: .discovery) }
+        let state = try await stableState(id, account: account, slot: .discovery)
+        let positions = state.items.indices.filter { index in
+            state.items[index].album.map { albums.contains($0.id) } ?? false
+        }
+        if !positions.isEmpty {
+            record.discoveryChange = try removalChange(positions: positions, from: state)
+        }
+        // Transfer the confirmed albums to the removal journal in the same write.
+        record.discoveredAlbumsToRemove = nil
+        try save(record, account)
+        guard record.discoveryChange != nil else { return state }
+        return try await resumeChange(&record, account: account, slot: .discovery, initialState: state)
+    }
+
+    private func removalChange(positions selectedPositions: [Int], from state: PlaylistState) throws -> QueueChange {
+        let positions = Set(selectedPositions)
         let before = try entries(state)
-        let target = selection.positions.map { state.items[$0] }
+        let target = selectedPositions.map { state.items[$0] }
         let otherItems = state.items.enumerated().filter { !positions.contains($0.offset) }.map(\.element)
         let matchingURIs = Set(target.flatMap { [$0.uri, $0.alternateURI].compactMap { $0 } })
         guard otherItems.allSatisfy({ item in
@@ -171,10 +228,8 @@ actor QueueCoordinator {
         var seen: Set<String> = []
         let uris = target.compactMap(\.uri).filter { seen.insert($0).inserted }
         let after = before.enumerated().compactMap { positions.contains($0.offset) ? nil : $0.element }
-        record.change = QueueChange(kind: .remove, playlistID: id, albumID: albumID,
-                                    before: before, after: after, uris: uris, initialSnapshot: state.snapshot)
-        try save(record, account)
-        _ = try await resumeChange(&record, account: account)
+        return QueueChange(kind: .remove, playlistID: state.playlist.id, albumID: nil,
+                           before: before, after: after, uris: uris, initialSnapshot: state.snapshot)
     }
 
     private func begin() throws {
@@ -182,18 +237,26 @@ actor QueueCoordinator {
         busy = true
     }
 
-    private func stableState(_ id: String, account: SpotifyAccount) async throws -> PlaylistState {
+    private func stableState(_ id: String, account: SpotifyAccount, slot: PlaylistSlot = .queue) async throws -> PlaylistState {
+        let cached = cachedStates[account.id]?[slot]
+        var playlist = try await api.playlist(id: id)
+        var snapshot = try validate(playlist, account: account)
         for _ in 0..<3 {
-            let before = try await api.playlist(id: id)
-            let initialSnapshot = try validate(before, account: account)
+            if let cached, cached.playlist.id == id, cached.snapshot == snapshot {
+                return PlaylistState(playlist: playlist, snapshot: snapshot, items: cached.items)
+            }
             let items = try await api.playlistItems(id: id)
             let after = try await api.playlist(id: id)
-            let snapshot = try validate(after, account: account)
-            if initialSnapshot == snapshot {
-                return PlaylistState(playlist: after, snapshot: snapshot, items: items)
+            let afterSnapshot = try validate(after, account: account)
+            if snapshot == afterSnapshot {
+                let state = PlaylistState(playlist: after, snapshot: snapshot, items: items)
+                cachedStates[account.id, default: [:]][slot] = state
+                return state
             }
+            playlist = after
+            snapshot = afterSnapshot
         }
-        throw changed
+        throw changed(for: slot)
     }
 
     private func validate(_ playlist: Playlist, account: SpotifyAccount) throws -> String {
@@ -232,6 +295,7 @@ actor QueueCoordinator {
             return try await stableState(id, account: account)
         }
         _ = try validate(playlist, account: account)
+        guard playlist.id != record.discoveryPlaylistID else { throw unresolved(for: .queue) }
         record.playlistID = playlist.id
         record.creation = nil
         try save(record, account)
@@ -241,7 +305,7 @@ actor QueueCoordinator {
     private func recoverCreation(_ record: inout QueueRecord, account: SpotifyAccount) async throws {
         guard let creation = record.creation else { return }
         let matches = try await matchingPlaylists(marker: creation.marker, account: account)
-        guard matches.count == 1, let playlist = matches.first else {
+        guard matches.count == 1, let playlist = matches.first, playlist.id != record.discoveryPlaylistID else {
             throw AppError.queue("専用プレイリストの作成結果を確認できません。Spotifyで一覧を確認し、更新するか、本人所有のリストを選んで再接続してください。")
         }
         record.playlistID = playlist.id
@@ -255,15 +319,27 @@ actor QueueCoordinator {
         }
     }
 
-    private func resumeChange(_ record: inout QueueRecord, account: SpotifyAccount) async throws -> PlaylistState {
-        guard var change = record.change, record.playlistID == change.playlistID else { throw unresolved }
-        var state = try await stableState(change.playlistID, account: account)
+    private func resumeChange(_ record: inout QueueRecord, account: SpotifyAccount,
+                              slot: PlaylistSlot = .queue, initialState: PlaylistState? = nil) async throws -> PlaylistState {
+        let changeKey = slot.change
+        guard var change = record[keyPath: changeKey], record[keyPath: slot.id] == change.playlistID,
+              record[keyPath: slot.other.id] != change.playlistID else { throw unresolved(for: slot) }
+        var state: PlaylistState
+        if let initialState, initialState.playlist.id == change.playlistID {
+            state = initialState
+        } else {
+            state = try await stableState(change.playlistID, account: account, slot: slot)
+        }
         while true {
             let current = try entries(state)
             let expected = change.expected(after: change.completed)
             if change.completed == change.uris.count {
-                guard current == change.after else { throw changed }
-                record.change = nil
+                guard current == change.after else { throw changed(for: slot) }
+                if let sourceID = change.discoverySourceID, sourceID == record.discoveryPlaylistID,
+                   let albumID = change.albumID {
+                    record.discoveredAlbumsToRemove = (record.discoveredAlbumsToRemove ?? []).union([albumID])
+                }
+                record[keyPath: changeKey] = nil
                 try save(record, account)
                 return state
             }
@@ -274,16 +350,16 @@ actor QueueCoordinator {
                 change.completed = end
                 change.snapshot = state.snapshot
                 change.attempt = nil
-                record.change = change
+                record[keyPath: changeKey] = change
                 try save(record, account)
                 continue
             }
-            guard current == expected, change.snapshot == state.snapshot else { throw changed }
+            guard current == expected, change.snapshot == state.snapshot else { throw changed(for: slot) }
             try checkUncertain(change.attempt)
             try Task.checkCancellation()
             let batch = Array(change.uris[change.completed..<end])
             change.attempt = WriteAttempt(sentAt: .now, acknowledged: false)
-            record.change = change
+            record[keyPath: changeKey] = change
             try save(record, account)
             do {
                 switch change.kind {
@@ -293,21 +369,21 @@ actor QueueCoordinator {
             } catch {
                 if wasRejected(error) {
                     change.attempt = nil
-                    record.change = change
+                    record[keyPath: changeKey] = change
                     try save(record, account)
                     throw error
                 }
                 if Task.isCancelled { throw error }
-                state = try await stableState(change.playlistID, account: account)
+                state = try await stableState(change.playlistID, account: account, slot: slot)
                 if try entries(state) == next { continue }
-                if try entries(state) != expected || state.snapshot != change.snapshot { throw changed }
-                throw AppError.queue("Spotifyへの更新結果を確認できません。少し待ってから「次に聴く」を更新してください。")
+                if try entries(state) != expected || state.snapshot != change.snapshot { throw changed(for: slot) }
+                throw AppError.queue("Spotifyへの更新結果を確認できません。少し待ってから「\(slot.title)」を更新してください。")
             }
 
             change.attempt?.acknowledged = true
-            record.change = change
+            record[keyPath: changeKey] = change
             try save(record, account)
-            state = try await stableState(change.playlistID, account: account)
+            state = try await stableState(change.playlistID, account: account, slot: slot)
         }
     }
 
@@ -333,12 +409,12 @@ actor QueueCoordinator {
         }
     }
 
-    private var changed: AppError {
-        .queue("Spotify側の曲順または構成が変わりました。「次に聴く」を更新し、内容を確認してください。")
+    private func changed(for slot: PlaylistSlot) -> AppError {
+        .queue("Spotify側の曲順または構成が変わりました。「\(slot.title)」を更新し、内容を確認してください。")
     }
 
-    private var unresolved: AppError {
-        .queue("前の更新が保留中です。「次に聴く」で内容を確認してください。")
+    private func unresolved(for slot: PlaylistSlot) -> AppError {
+        .queue("前の更新が保留中です。「\(slot.title)」で内容を確認してください。")
     }
 
     private func load(_ account: SpotifyAccount) throws -> QueueRecord {
@@ -367,6 +443,13 @@ private struct QueueRecord: Codable {
     var playlistID: String?
     var creation: PlaylistCreation?
     var change: QueueChange?
+    var discoveryPlaylistID: String?
+    var discoveryChange: QueueChange?
+    var discoveredAlbumsToRemove: Set<String>?
+
+    func hasPendingChange(in slot: PlaylistSlot) -> Bool {
+        self[keyPath: slot.change] != nil || (slot == .discovery && discoveredAlbumsToRemove?.isEmpty == false)
+    }
 }
 
 private struct PlaylistCreation: Codable {
@@ -388,22 +471,24 @@ private struct QueueChange: Codable {
     enum Kind: String, Codable { case append, remove }
     let kind: Kind
     let playlistID: String
-    let albumID: String
+    let albumID: String?
     let before: [Entry]
     let after: [Entry]
     let uris: [String]
     var completed = 0
     var snapshot: String
     var attempt: WriteAttempt?
+    let discoverySourceID: String?
 
-    init(kind: Kind, playlistID: String, albumID: String, before: [Entry], after: [Entry],
-         uris: [String], initialSnapshot: String) {
+    init(kind: Kind, playlistID: String, albumID: String?, before: [Entry], after: [Entry],
+         uris: [String], initialSnapshot: String, discoverySourceID: String? = nil) {
         self.kind = kind
         self.playlistID = playlistID
         self.albumID = albumID
         self.before = before
         self.after = after
         self.uris = uris
+        self.discoverySourceID = discoverySourceID
         snapshot = initialSnapshot
     }
 

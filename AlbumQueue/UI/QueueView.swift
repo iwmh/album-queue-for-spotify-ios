@@ -301,7 +301,7 @@ private struct ReconnectView: View {
         guard let account = state.account else { return }
         if manual { await state.spotify.allowManualRetry() }
         do {
-            playlists = try await state.queue.reconnectOptions(account: account)
+            playlists = try await state.queue.ownedPlaylists(account: account)
             error = nil
         } catch where !Task.isCancelled {
             if case AppError.signInRequired = error {

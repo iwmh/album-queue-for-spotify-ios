@@ -8,8 +8,44 @@ struct Album: Codable, Hashable, Identifiable, Sendable {
     let artwork: URL?
     let trackCount: Int?
     let restriction: String?
+    var releaseKind: SpotifyReleaseKind?
 
     var spotifyURL: URL { URL(string: "https://open.spotify.com/album")!.appendingPathComponent(id) }
+}
+
+enum SpotifyReleaseKind: String, Codable, Sendable {
+    case album, single, compilation
+
+    var label: String? {
+        switch self {
+        case .album: nil
+        case .single: "シングル・EP"
+        case .compilation: "コンピレーション"
+        }
+    }
+}
+
+struct DiscoveryAlbum: Identifiable, Sendable {
+    let album: Album
+    private(set) var sourceTrackNames: [String] = []
+    var id: String { album.id }
+
+    static func candidates(from items: [PlaylistItem]) -> [Self] {
+        var albums: [Self] = []
+        var indexByID: [String: Int] = [:]
+        for item in items {
+            guard let album = item.album else { continue }
+            let index = indexByID[album.id] ?? albums.count
+            if index == albums.count {
+                indexByID[album.id] = index
+                albums.append(Self(album: album))
+            }
+            if let name = item.track?.name, !name.isEmpty, !albums[index].sourceTrackNames.contains(name) {
+                albums[index].sourceTrackNames.append(name)
+            }
+        }
+        return albums
+    }
 }
 
 struct Track: Hashable, Sendable {
@@ -62,6 +98,8 @@ struct Playlist: Hashable, Identifiable, Sendable {
     let isPublic: Bool?
     let collaborative: Bool?
     let snapshot: String?
+
+    var spotifyURL: URL { URL(string: "https://open.spotify.com/playlist")!.appendingPathComponent(id) }
 
     func isOwned(by account: SpotifyAccount) -> Bool {
         ownerID == account.userID

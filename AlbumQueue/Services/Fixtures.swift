@@ -10,14 +10,24 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
 
     private var connected: Bool
     private var hasPublicPlaylist: Bool
+    private var discoveryItems: [String: [PlaylistItem]] = [:]
+    private var discoveryVersions: [String: Int] = [:]
     private var description: String?
     private var items: [PlaylistItem] = []
     private var version = 0
     private var currentPlayback: SpotifyPlayback?
 
-    init(connected: Bool = true, hasPublicPlaylist: Bool = false) {
+    init(connected: Bool = true, hasPublicPlaylist: Bool = false, hasDiscoveryPlaylist: Bool = false) {
         self.connected = connected
         self.hasPublicPlaylist = hasPublicPlaylist
+        if hasDiscoveryPlaylist {
+            let samples = [(Self.saved, 1), (Self.recent, 2), (Self.saved, 3), (Self.saved, 1)].map { album, number in
+                let uri = "spotify:track:\(album.id)\(number)"
+                let track = Track(uri: uri, name: "トラック \(number)", disc: 1, number: number, unavailable: nil)
+                return PlaylistItem(uri: uri, alternateURI: nil, album: album, track: track)
+            }
+            discoveryItems = ["fixtureDiscovery": samples, "fixtureOtherDiscovery": [samples[0]]]
+        }
         if hasPublicPlaylist {
             let track = Track(uri: "spotify:track:\(Self.recent.id)2", name: "トラック 2",
                               disc: 1, number: 2, unavailable: nil)
@@ -62,16 +72,23 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
         }
     }
 
-    func playlists() -> [Playlist] { hasPublicPlaylist || description != nil ? [currentPlaylist] : [] }
+    func playlists() -> [Playlist] {
+        let queue = hasPublicPlaylist || description != nil ? [currentPlaylist] : []
+        return discoveryItems.keys.sorted().map { id in
+            Playlist(id: id, name: id == "fixtureDiscovery" ? "発掘候補" : "別の発掘候補", description: nil,
+                     ownerID: Self.profile.userID, isPublic: false, collaborative: false,
+                     snapshot: "source-\(discoveryVersions[id, default: 0])")
+        } + queue
+    }
 
     func playlist(id: String) throws -> Playlist {
-        guard let playlist = playlists().first, id == playlist.id else { throw AppError.notFound }
+        guard let playlist = playlists().first(where: { $0.id == id }) else { throw AppError.notFound }
         return playlist
     }
 
     func playlistItems(id: String) throws -> [PlaylistItem] {
         _ = try playlist(id: id)
-        return items
+        return discoveryItems[id] ?? items
     }
 
     func createPlaylist(marker: String) -> Playlist {
@@ -81,6 +98,7 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
     }
 
     func append(_ uris: [String], to id: String) throws {
+        guard id == currentPlaylist.id else { throw AppError.forbidden }
         _ = try playlist(id: id)
         let albums = [Self.saved, Self.recent]
         items += uris.map { uri in
@@ -93,8 +111,13 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
 
     func remove(_ uris: [String], from id: String, snapshot: String) throws {
         guard try playlist(id: id).snapshot == snapshot else { throw AppError.invalidResponse }
-        items.removeAll { item in item.uri.map(uris.contains) == true }
-        version += 1
+        if discoveryItems[id] != nil {
+            discoveryItems[id]?.removeAll { $0.uri.map(uris.contains) == true }
+            discoveryVersions[id, default: 0] += 1
+        } else {
+            items.removeAll { $0.uri.map(uris.contains) == true }
+            version += 1
+        }
     }
 
     func allowManualRetry() {}
@@ -112,6 +135,7 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
                  description: description, ownerID: Self.profile.userID, isPublic: hasPublicPlaylist,
                  collaborative: false, snapshot: "\(version)")
     }
+
 }
 
 struct FixtureMusicBrainz: MusicBrainzServing {

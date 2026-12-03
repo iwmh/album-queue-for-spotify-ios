@@ -77,6 +77,10 @@ struct RootView: View {
                     CatalogView(state: state, initialSource: welcomeChoice == .musicBrainz ? .musicBrainz : .spotify)
                 }
             }
+            Tab("発掘", systemImage: "music.note.list", value: AppState.Tab.discovery) {
+                NavigationStack { DiscoveryView(state: state) }
+                    .id(state.account?.id)
+            }
             Tab("次に聴く", systemImage: "text.line.first.and.arrowtriangle.forward", value: AppState.Tab.queue) {
                 NavigationStack { QueueView(state: state) }
                     .task(id: playbackAccountID) {

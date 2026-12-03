@@ -288,7 +288,8 @@ private struct AlbumDTO: Decodable {
     var album: Album {
         Album(id: id, title: name, artist: (artists ?? []).map(\.name).joined(separator: "、"),
               date: release_date, artwork: (images ?? []).compactMap { URL(string: $0.url) }
-                .first { $0.scheme == "https" }, trackCount: total_tracks, restriction: restrictions?.message)
+                .first { $0.scheme == "https" }, trackCount: total_tracks, restriction: restrictions?.message,
+              releaseKind: album_type.flatMap(SpotifyReleaseKind.init(rawValue:)))
     }
 }
 
