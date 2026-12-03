@@ -132,35 +132,83 @@ struct ClientTests {
         #expect(await transport.remaining == 0)
     }
 
-    @Test func spotifyPlaybackUsesPlaylistPositionAndHandlesNoActiveDevice() async throws {
+    @Test func spotifyPlaybackStartsTheAlbumOnTheActiveDevice() async throws {
         let transport = ScriptedHTTP([
             .init("PUT", "/v1/me/player/play", status: 204, body: ""),
             .init("GET", "/v1/me/player", body: """
-                {"context":{"uri":"spotify:playlist:queue"},"item":{"type":"track","uri":"spotify:track:relocated",
-                  "linked_from":{"uri":"spotify:track:original"}},"is_playing":true}
+                {"context":{"uri":"spotify:album:b"},"item":{"type":"track","uri":"spotify:track:relocated",
+                  "album":{"id":"b"},"linked_from":{"uri":"spotify:track:original"}},"is_playing":true}
                 """),
-            .init("GET", "/v1/me/player", status: 204, body: ""),
-            .init("PUT", "/v1/me/player/play", status: 404, body: "{}")
+            .init("GET", "/v1/me/player", status: 204, body: "")
         ])
         let api = SpotifyClient(transport: transport, access: AccessFixture())
-        try await api.play(playlistID: "queue", position: 3)
+        try await api.play(album: QueueFixture.b)
         let playback = try #require(await api.playback())
         #expect(playback.isPlaying)
-        #expect(playback.contextURI == "spotify:playlist:queue")
-        #expect(playback.trackURI == "spotify:track:relocated")
-        #expect(playback.originalTrackURI == "spotify:track:original")
+        #expect(playback.isFromAlbum(QueueFixture.b))
+        #expect(playback.matches(uri: "spotify:track:original", alternateURI: nil))
         #expect(try await api.playback() == nil)
+        let request = try #require(await transport.requests.first { $0.httpMethod == "PUT" })
+        #expect(request.url?.query == nil)
+        let body = try bodyOf(request)
+        #expect(body["context_uri"] as? String == "spotify:album:b")
+        #expect(body["offset"] as? [String: Int] == ["position": 0])
+        #expect(body["position_ms"] as? Int == 0)
+    }
+
+    @Test func spotifyPlaybackRetriesTheCurrentDesktopDeviceAfterDefaultTargetReturns404() async throws {
+        let transport = ScriptedHTTP([
+            .init("PUT", "/v1/me/player/play", status: 404, body: "{}"),
+            .init("GET", "/v1/me/player", body: """
+                {"device":{"id":"desktop","type":"computer","is_active":true,"is_restricted":false},"is_playing":true}
+                """),
+            .init("PUT", "/v1/me/player/play", query: ["device_id": "desktop"], status: 204, body: "")
+        ])
+        let api = SpotifyClient(transport: transport, access: AccessFixture())
+        try await api.play(album: QueueFixture.b)
+
+        let requests = await transport.requests
+        #expect(requests.count == 3)
+        #expect(requests.first?.url?.query == nil)
+        let first = try bodyOf(try #require(requests.first))
+        let retry = try bodyOf(try #require(requests.last))
+        #expect(first["context_uri"] as? String == retry["context_uri"] as? String)
+        #expect(retry["offset"] as? [String: Int] == ["position": 0])
+    }
+
+    @Test func spotifyPlaybackRetriesOnlyAnActiveDeviceFromTheDeviceList() async throws {
+        let transport = ScriptedHTTP([
+            .init("PUT", "/v1/me/player/play", status: 404, body: "{}"),
+            .init("GET", "/v1/me/player", status: 204, body: ""),
+            .init("GET", "/v1/me/player/devices", body: """
+                {"devices":[{"id":"phone","is_active":false,"is_restricted":false},
+                            {"id":"desktop","is_active":true,"is_restricted":false}]}
+                """),
+            .init("PUT", "/v1/me/player/play", query: ["device_id": "desktop"], status: 204, body: "")
+        ])
+        let api = SpotifyClient(transport: transport, access: AccessFixture())
+        try await api.play(album: QueueFixture.b)
+        #expect(await transport.remaining == 0)
+    }
+
+    @Test func spotifyPlaybackDoesNotSwitchDevicesWhenThereIsNoActiveDevice() async throws {
+        let transport = ScriptedHTTP([
+            .init("PUT", "/v1/me/player/play", status: 404, body: "{}"),
+            .init("GET", "/v1/me/player", status: 204, body: ""),
+            .init("GET", "/v1/me/player/devices", body: """
+                {"devices":[{"id":"phone","is_active":false,"is_restricted":false}]}
+                """)
+        ])
+        let api = SpotifyClient(transport: transport, access: AccessFixture())
         await #expect {
-            try await api.play(playlistID: "queue", position: 3)
+            try await api.play(album: QueueFixture.b)
         } throws: {
             guard case AppError.service(let message) = $0 else { return false }
-            return message.contains("再生先が見つかりません")
+            return message.contains("アクティブな再生先を報告していません")
         }
-        let request = try #require(await transport.requests.first)
-        let body = try bodyOf(request)
-        #expect(body["context_uri"] as? String == "spotify:playlist:queue")
-        #expect(body["offset"] as? [String: Int] == ["position": 3])
-        #expect(body["position_ms"] as? Int == 0)
+        let requests = await transport.requests
+        #expect(requests.compactMap(\.httpMethod) == ["PUT", "GET", "GET"])
+        #expect(requests.first?.url?.query == nil)
     }
 
     @Test func refusesPaginationToAnotherOrigin() async throws {

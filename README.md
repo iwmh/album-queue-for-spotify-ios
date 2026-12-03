@@ -71,7 +71,7 @@ curl -i https://app-site-association.cdn-apple.com/a/v1/auth.example.com
 
 - 初回起動時はSpotifyへのログイン画面が表示されます。先にMusicBrainzを見たい場合は **MusicBrainzの新譜を見る** を選びます。後からアカウント画面でSpotifyにログインできます。
 - **新譜**でSpotifyまたはMusicBrainzを選択します。Spotifyでは作品名・アーティスト名で検索でき、MusicBrainzでは各版のSpotifyリンクを優先して照合します。複数候補ではタイトル、発売日、曲数から版を選びます。MusicBrainz一覧はSpotifyへのログイン前でも表示できます。
-- **次に聴く**では、アルバムをタップすると接続先プレイリスト内のそのアルバムの先頭から再生を始めます。曲一覧はプレイリストの曲順で表示し、Spotifyから取得した再生中・一時停止中の曲を示します。再生にはSpotify Premiumと、同じアカウントで起動中のSpotify端末が必要です。曲順どおりに聴く場合はSpotify側でシャッフルをオフにします。[Spotifyの再生開始](https://developer.spotify.com/documentation/web-api/reference/start-a-users-playback) · [Spotifyの再生状態](https://developer.spotify.com/documentation/web-api/reference/get-information-about-the-users-current-playback)
+- **次に聴く**でアルバムをタップすると、Spotifyで現在アクティブな再生先でアルバムの1曲目から再生します。曲一覧にはアルバムの収録順と、Spotifyから取得した再生中・一時停止中の曲を表示します。再生にはSpotify Premiumが必要です。再生先が見つからない場合はSpotify側で再生先を選んでから再試行します。曲順どおりに聴く場合はSpotify側でシャッフルをオフにします。[Spotifyの再生開始](https://developer.spotify.com/documentation/web-api/reference/start-a-users-playback)
 - 「聴き終えた」を選ぶと、その範囲の曲を接続先プレイリストから外します。「既存のプレイリストに再接続」または「…」メニューの「接続先のプレイリストを変更」で、本人所有の公開・非公開プレイリストから選べます。接続先がない状態で初めてアルバムを追加すると、Spotifyに専用プレイリスト「次に聴く」を作成します。
 - 操作が中断したら「次に聴く」の更新を押します。アプリはSpotifyの曲順と一時保存した更新内容を照合し、分割送信の続きから復旧します。外部編集を検出したときはSpotifyで内容を確認し、必要なら保留中の更新を破棄できます。作成結果が不明なときは、Spotifyで一覧を確認してから再接続または保留解除を選びます。
 - Spotify Web APIには条件付きの追加や、同一URIの特定位置だけを削除するための引数がありません。アプリ内で書き込みを直列化し、前後の曲順とスナップショットを照合します。更新直前にSpotifyの別クライアントで同じプレイリストが編集された場合、競合を完全に防ぐことはできません。

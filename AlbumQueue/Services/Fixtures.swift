@@ -18,6 +18,11 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
     init(connected: Bool = true, hasPublicPlaylist: Bool = false) {
         self.connected = connected
         self.hasPublicPlaylist = hasPublicPlaylist
+        if hasPublicPlaylist {
+            let track = Track(uri: "spotify:track:\(Self.recent.id)2", name: "トラック 2",
+                              disc: 1, number: 2, unavailable: nil)
+            items = [PlaylistItem(uri: track.uri, alternateURI: nil, album: Self.recent, track: track)]
+        }
     }
 
     func signIn() async throws -> Bool {
@@ -94,11 +99,10 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
 
     func allowManualRetry() {}
 
-    func play(playlistID: String, position: Int) throws {
-        let playlist = try playlist(id: playlistID)
-        guard items.indices.contains(position), let uri = items[position].uri else { throw AppError.notFound }
-        currentPlayback = SpotifyPlayback(contextURI: playlist.spotifyURI, trackURI: uri,
-                                          originalTrackURI: nil, isPlaying: true)
+    func play(album: Album) throws {
+        guard let uri = try tracks(albumID: album.id).first?.uri else { throw AppError.notFound }
+        currentPlayback = SpotifyPlayback(contextURI: album.spotifyURI, trackURI: uri,
+                                          originalTrackURI: nil, isPlaying: true, albumID: album.id)
     }
 
     func playback() -> SpotifyPlayback? { currentPlayback }

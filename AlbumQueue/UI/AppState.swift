@@ -26,6 +26,8 @@ final class AppState {
     private(set) var playbackStarting = false
     private(set) var playbackError: String?
     private(set) var playbackStatusUnavailable = false
+    private(set) var playbackUnconfirmed = false
+    private(set) var playbackAlbum: (album: Album, tracks: [Track])?
     private var playbackRevision = 0
 
     init(spotify: any SpotifyServing, musicBrainz: any MusicBrainzServing,
@@ -120,8 +122,7 @@ final class AppState {
 
     func play(_ album: QueuedAlbum, manual: Bool = false) async {
         guard let account, !accountBusy, !queueBusy, !playbackStarting else { return }
-        guard let playlist = queueStatus?.state, playlist.snapshot == album.snapshot,
-              playlist.groups.contains(album) else {
+        guard queueStatus?.state?.groups.contains(album) == true else {
             playbackError = "プレイリストの内容が変わりました。「次に聴く」を更新してからお試しください。"
             return
         }
@@ -131,13 +132,24 @@ final class AppState {
         defer { playbackStarting = false }
         if manual { await spotify.allowManualRetry() }
         do {
-            let latest = try await spotify.playlist(id: playlist.playlist.id)
-            guard latest.id == playlist.playlist.id, latest.isOwned(by: account), latest.snapshot == album.snapshot else {
-                throw AppError.queue("プレイリストの内容が変わりました。「次に聴く」を更新してからお試しください。")
+            let tracks = try await spotify.tracks(albumID: album.album.id)
+            playbackAlbum = (album.album, tracks)
+            guard let first = tracks.first, first.spotifyURL != nil else {
+                throw AppError.service("Spotifyからアルバムの先頭曲を取得できませんでした。")
+            }
+            if let reason = first.unavailable {
+                throw AppError.service("先頭曲「\(first.name)」を再生できません。\(reason)")
             }
             try Task.checkCancellation()
-            try await player.play(playlistID: latest.id, position: album.positions.lowerBound)
-            await readPlayback(accountID: account.id, revision: playbackRevision)
+            try await player.play(album: album.album)
+            for delay in [0, 300, 600, 1_200] {
+                if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+                await readPlayback(accountID: account.id, revision: playbackRevision)
+                guard account.id == self.account?.id, !playbackStatusUnavailable else { return }
+                if let playback, playback.isPlaying, playback.isFromAlbum(album.album),
+                   playback.matches(uri: first.uri, alternateURI: first.alternateURI) { return }
+            }
+            playbackUnconfirmed = true
         } catch AppError.signInRequired {
             show(AppError.signInRequired)
         } catch where !Task.isCancelled {
@@ -225,6 +237,8 @@ final class AppState {
         playback = nil
         playbackError = nil
         playbackStatusUnavailable = false
+        playbackUnconfirmed = false
+        playbackAlbum = nil
     }
 
     private func readPlayback(accountID: String, revision: Int) async {
@@ -233,6 +247,8 @@ final class AppState {
             guard !Task.isCancelled, account?.id == accountID, playbackRevision == revision else { return }
             playback = result
             playbackStatusUnavailable = false
+            if playbackUnconfirmed, let result, result.isPlaying, let playbackAlbum,
+               result.isFromAlbum(playbackAlbum.album) { playbackUnconfirmed = false }
         } catch where !Task.isCancelled && account?.id == accountID && playbackRevision == revision {
             if case AppError.signInRequired = error {
                 show(error)

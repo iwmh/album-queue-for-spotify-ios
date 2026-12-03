@@ -158,8 +158,9 @@ private struct QueueAlbumView: View {
     let playlist: PlaylistState
 
     var body: some View {
-        let position = playlist.position(of: state.playback)
-        let hasMultipleDiscs = album.positions.contains { (playlist.items[$0].track?.disc ?? 1) > 1 }
+        let tracks = albumTracks
+        let position = playingTrackIndex(in: tracks)
+        let hasMultipleDiscs = tracks.contains { ($0?.disc ?? 1) > 1 }
         List {
             Section {
                 SpotifyAlbumRow(album: album.album, showsAttribution: false)
@@ -167,17 +168,21 @@ private struct QueueAlbumView: View {
                     ProgressView("再生を確認中")
                 } else if let error = state.playbackError {
                     LoadFailure(message: error) { Task { await state.play(album, manual: true) } }
+                } else if state.playbackUnconfirmed {
+                    LoadFailure(message: "Spotifyで先頭曲の再生を確認できませんでした。再生先の端末を確認してください。") {
+                        Task { await state.play(album, manual: true) }
+                    }
                 } else if state.playbackStatusUnavailable {
                     Text("Spotifyの再生状況を取得できません。")
                         .foregroundStyle(.secondary)
                 }
             }
             Section {
-                ForEach(album.positions, id: \.self) { index in
-                    let track = playlist.items[index].track
+                ForEach(tracks.indices, id: \.self) { index in
+                    let track = tracks[index]
                     let status = index == position ? state.playback.map { $0.isPlaying ? "再生中" : "一時停止中" } : nil
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(trackNumber(track, fallback: index - album.id + 1, multipleDiscs: hasMultipleDiscs))
+                        Text(trackNumber(track, fallback: index + 1, multipleDiscs: hasMultipleDiscs))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .frame(minWidth: 32, alignment: .leading)
@@ -202,6 +207,24 @@ private struct QueueAlbumView: View {
         }
         .navigationTitle("曲一覧")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var albumTracks: [Track?] {
+        if let loaded = state.playbackAlbum, loaded.album.id == album.album.id {
+            return loaded.tracks.map(Optional.some)
+        }
+        return playlist.items[album.positions].map(\.track)
+    }
+
+    private func playingTrackIndex(in tracks: [Track?]) -> Int? {
+        guard let playback = state.playback else { return nil }
+        let playlistPosition = playlist.position(of: playback)
+        guard playback.isFromAlbum(album.album) || playlistPosition.map(album.positions.contains) == true else { return nil }
+        let matches = tracks.indices.filter { index in
+            let track = tracks[index]
+            return playback.matches(uri: track?.uri, alternateURI: track?.alternateURI)
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
     private func trackNumber(_ track: Track?, fallback: Int, multipleDiscs: Bool) -> String {

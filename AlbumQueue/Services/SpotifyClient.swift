@@ -106,24 +106,48 @@ struct SpotifyClient: SpotifyServing, SpotifyPlaybackServing {
         let _: SnapshotDTO = try await write("DELETE", to: url("playlists/\(id)/items"), body: body)
     }
 
-    func play(playlistID: String, position: Int) async throws {
-        guard playlistID.isSpotifyID, position >= 0 else { throw AppError.invalidResponse }
-        let body = PlayDTO(context_uri: "spotify:playlist:\(playlistID)", offset: .init(position: position))
-        let request = try jsonRequest("PUT", to: url("me/player/play"), body: body)
+    func play(album: Album) async throws {
+        guard album.id.isSpotifyID else { throw AppError.invalidResponse }
         do {
-            _ = try await response(for: request)
-        } catch AppError.notFound {
-            throw AppError.service("再生先が見つかりません。Spotifyを開いて同じアカウントで曲を再生し、もう一度お試しください。")
+            do {
+                try await startPlayback(album: album)
+            } catch AppError.notFound {
+                let deviceID = try await activePlaybackDeviceID()
+                do {
+                    try await startPlayback(album: album, deviceID: deviceID)
+                } catch AppError.notFound {
+                    throw AppError.service("Spotifyは現在の再生先を認識しましたが、再生を開始できませんでした（HTTP 404）。")
+                }
+            }
         } catch AppError.forbidden {
             throw AppError.service("Spotifyで再生を開始できません。Spotify Premiumと、再生先の端末やアプリの権限を確認してください。")
         }
     }
 
     func playback() async throws -> SpotifyPlayback? {
+        try await playbackState()?.playback
+    }
+
+    private func startPlayback(album: Album, deviceID: String? = nil) async throws {
+        let parameters = deviceID.map { [URLQueryItem(name: "device_id", value: $0)] } ?? []
+        let request = try jsonRequest("PUT", to: url("me/player/play", parameters), body: PlayDTO(context_uri: album.spotifyURI))
+        _ = try await response(for: request)
+    }
+
+    private func activePlaybackDeviceID() async throws -> String {
+        let activeDevice = try await playbackState()?.device
+        if let activeDevice, activeDevice.isActive, let id = try activeDevice.controllableID() { return id }
+
+        let devices: PlaybackDevicesDTO = try await get(url("me/player/devices"))
+        let active = devices.devices.filter(\.isActive)
+        if active.count == 1, let id = try active.first?.controllableID() { return id }
+        throw AppError.service("Spotifyはアクティブな再生先を報告していません。デスクトップのSpotifyとAlbumQueueが同じSpotifyアカウントか確認してください。")
+    }
+
+    private func playbackState() async throws -> PlaybackDTO? {
         let (data, status) = try await response(for: URLRequest(url: url("me/player")))
         guard status != 204 else { return nil }
-        let dto: PlaybackDTO = try decode(data)
-        return dto.playback
+        return try decode(data)
     }
 
     private func url(_ path: String, _ parameters: [URLQueryItem] = []) -> URL {
@@ -285,7 +309,8 @@ private struct TrackDTO: Decodable {
             if is_playable == false { reason = "このアカウントでは再生できません" }
             else if is_local == true || original?.hasPrefix("spotify:track:") != true { reason = "Spotifyの曲URIを取得できません" }
         }
-        return Track(uri: original, name: name, disc: disc_number, number: track_number, unavailable: reason)
+        return Track(uri: original, name: name, disc: disc_number, number: track_number,
+                     unavailable: reason, alternateURI: original == uri ? nil : uri)
     }
 }
 
@@ -321,8 +346,9 @@ private struct PlaylistItemDTO: Decodable {
         var playlistTrack: Track? {
             guard let name else { return nil }
             let unavailable = restrictions?.message ?? (is_playable == false ? "このアカウントでは再生できません" : nil)
-            return Track(uri: linked_from?.uri ?? uri, name: name, disc: disc_number ?? 1,
-                         number: track_number ?? 0, unavailable: unavailable)
+            let original = linked_from?.uri ?? uri
+            return Track(uri: original, name: name, disc: disc_number ?? 1, number: track_number ?? 0,
+                         unavailable: unavailable, alternateURI: original == uri ? nil : uri)
         }
     }
     let is_local: Bool?
@@ -345,27 +371,50 @@ private struct RemoveDTO: Encodable {
 private struct SnapshotDTO: Decodable { let snapshot_id: String }
 
 private struct PlayDTO: Encodable {
-    struct Offset: Encodable { let position: Int }
+    struct Offset: Encodable { let position = 0 }
     let context_uri: String
-    let offset: Offset
+    let offset = Offset()
     let position_ms = 0
+}
+
+private struct PlaybackDevicesDTO: Decodable {
+    let devices: [PlaybackDeviceDTO]
+}
+
+private struct PlaybackDeviceDTO: Decodable {
+    let id: String?
+    let is_active: Bool?
+    let is_restricted: Bool?
+
+    var isActive: Bool { is_active == true }
+
+    func controllableID() throws -> String? {
+        if is_restricted == true {
+            throw AppError.service("Spotifyは現在の再生先を操作できない状態と報告しています。デスクトップのSpotifyで再生設定を確認してください。")
+        }
+        guard let id, !id.isEmpty else { return nil }
+        return id
+    }
 }
 
 private struct PlaybackDTO: Decodable {
     struct Context: Decodable { let uri: String? }
     struct Item: Decodable {
+        struct Album: Decodable { let id: String? }
         let type: String?
         let uri: String?
         let linked_from: TrackDTO.Link?
+        let album: Album?
     }
 
     let context: Context?
     let item: Item?
-    let is_playing: Bool
+    let is_playing: Bool?
+    let device: PlaybackDeviceDTO?
 
     var playback: SpotifyPlayback? {
-        guard let item, item.type == "track", let uri = item.uri else { return nil }
+        guard let item, item.type == "track", let uri = item.uri, let is_playing else { return nil }
         return SpotifyPlayback(contextURI: context?.uri, trackURI: uri,
-                               originalTrackURI: item.linked_from?.uri, isPlaying: is_playing)
+                               originalTrackURI: item.linked_from?.uri, isPlaying: is_playing, albumID: item.album?.id)
     }
 }

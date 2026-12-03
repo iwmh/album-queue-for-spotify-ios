@@ -68,6 +68,14 @@ final class QueueFlowTests: XCTestCase {
         XCTAssertTrue(playlist.waitForExistence(timeout: 8))
         app.buttons["閉じる"].tap()
 
+        let partialAlbum = app.buttons["play-newb"]
+        XCTAssertTrue(partialAlbum.waitForExistence(timeout: 8))
+        partialAlbum.tap()
+        XCTAssertTrue(app.staticTexts["nowPlayingTrack"].waitForExistence(timeout: 8))
+        let playingRow = app.cells.containing(.staticText, identifier: "nowPlayingTrack").firstMatch
+        XCTAssertTrue(playingRow.staticTexts["トラック 1"].exists)
+        app.navigationBars["曲一覧"].buttons.firstMatch.tap()
+
         app.tabBars.buttons["新譜"].tap()
         add("saveda", in: app)
         queueTab.tap()

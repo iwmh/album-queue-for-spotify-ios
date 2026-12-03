@@ -10,6 +10,7 @@ struct Album: Codable, Hashable, Identifiable, Sendable {
     let restriction: String?
 
     var spotifyURL: URL { URL(string: "https://open.spotify.com/album")!.appendingPathComponent(id) }
+    var spotifyURI: String { "spotify:album:\(id)" }
 }
 
 struct Track: Hashable, Sendable {
@@ -18,6 +19,7 @@ struct Track: Hashable, Sendable {
     let disc: Int
     let number: Int
     let unavailable: String?
+    var alternateURI: String?
 
     var spotifyURL: URL? {
         let prefix = "spotify:track:"
@@ -81,6 +83,15 @@ struct SpotifyPlayback: Sendable {
     let trackURI: String
     let originalTrackURI: String?
     let isPlaying: Bool
+    var albumID: String?
+
+    func isFromAlbum(_ album: Album) -> Bool {
+        contextURI == album.spotifyURI || (contextURI == nil && albumID == album.id)
+    }
+
+    func matches(uri: String?, alternateURI: String?) -> Bool {
+        [uri, alternateURI].compactMap { $0 }.contains { $0 == trackURI || $0 == originalTrackURI }
+    }
 }
 
 struct PlaylistState: Sendable {
@@ -89,11 +100,11 @@ struct PlaylistState: Sendable {
     let items: [PlaylistItem]
 
     func position(of playback: SpotifyPlayback?) -> Int? {
-        guard let playback, playback.contextURI == playlist.spotifyURI else { return nil }
-        let trackURIs = Set([playback.trackURI, playback.originalTrackURI].compactMap { $0 })
+        guard let playback else { return nil }
         let matches = items.indices.filter { index in
             let item = items[index]
-            return item.uri.map(trackURIs.contains) == true || item.alternateURI.map(trackURIs.contains) == true
+            let sameContext = playback.contextURI == playlist.spotifyURI || item.album.map(playback.isFromAlbum) == true
+            return sameContext && playback.matches(uri: item.uri, alternateURI: item.alternateURI)
         }
         return matches.count == 1 ? matches.first : nil
     }
@@ -177,7 +188,7 @@ protocol SpotifyServing: Sendable {
 }
 
 protocol SpotifyPlaybackServing: Sendable {
-    func play(playlistID: String, position: Int) async throws
+    func play(album: Album) async throws
     func playback() async throws -> SpotifyPlayback?
 }
 
