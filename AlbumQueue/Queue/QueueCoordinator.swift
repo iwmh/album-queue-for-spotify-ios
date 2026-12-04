@@ -6,7 +6,7 @@ enum AddResult: Sendable {
 
 struct QueueStatus: Sendable {
     let state: PlaylistState?
-    enum Operation: Sendable { case creation, change }
+    enum Operation: Sendable { case creation, change, synchronizing }
 
     let operation: Operation?
     let recoveryMessage: String?
@@ -23,20 +23,33 @@ enum PlaylistSlot: Hashable, Sendable {
 }
 
 actor QueueCoordinator {
+    private struct CachedPlaylist {
+        let state: PlaylistState
+        var supersededSnapshots: Set<String> = []
+    }
+
     private let api: any SpotifyServing
+    private let discoveryTracks: DiscoveryTrackCache
     private let file: URL?
     private let uncertaintyDelay: TimeInterval
     private var records: [String: QueueRecord]?
-    private var cachedStates: [String: [PlaylistSlot: PlaylistState]] = [:]
+    private var cachedStates: [String: [PlaylistSlot: CachedPlaylist]] = [:]
     private var busy = false
 
     init(api: any SpotifyServing, file: URL?, uncertaintyDelay: TimeInterval = 30) {
         self.api = api
+        discoveryTracks = DiscoveryTrackCache(api: api)
         self.file = file
         self.uncertaintyDelay = uncertaintyDelay
     }
 
-    func refresh(account: SpotifyAccount, resume: Bool = true, slot: PlaylistSlot = .queue) async throws -> QueueStatus {
+    nonisolated func discoveryTrackDetails(for album: Album, accountID: String) async throws -> AlbumTrackDetails? {
+        let tracks = try await discoveryTracks.tracks(for: album, accountID: accountID, background: true)
+        return AlbumTrackDetails(tracks: tracks, expectedCount: album.trackCount)
+    }
+
+    func refresh(account: SpotifyAccount, resume: Bool = true, slot: PlaylistSlot = .queue,
+                 preferConfirmedState: Bool = false) async throws -> QueueStatus {
         try begin()
         defer { busy = false }
         var record = try load(account)
@@ -56,6 +69,8 @@ actor QueueCoordinator {
                 }
             } catch AppError.signInRequired {
                 throw AppError.signInRequired
+            } catch AppError.playlistSyncPending {
+                record = try load(account)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -63,13 +78,23 @@ actor QueueCoordinator {
                 message = error.localizedDescription
             }
         }
-        let operation: QueueStatus.Operation? = slot == .queue && record.creation != nil ? .creation
-            : record.hasPendingChange(in: slot) ? .change : nil
-        if operation != nil && message == nil {
+        let operation: QueueStatus.Operation?
+        if slot == .queue && record.creation != nil {
+            operation = .creation
+        } else if record.hasPendingChange(in: slot) {
+            operation = message == nil && record[keyPath: slot.change]?.attempt?.acknowledged == true ? .synchronizing : .change
+        } else {
+            operation = nil
+        }
+        if operation != nil && operation != .synchronizing && message == nil {
             message = "更新が保留中です。「\(slot.title)」を更新してSpotifyの反映状況を確認してください。"
         }
         guard let id = record[keyPath: slot.id] else {
             return QueueStatus(state: nil, operation: operation, recoveryMessage: message)
+        }
+        if operation == .synchronizing || (operation == nil && preferConfirmedState),
+           let cached = cachedStates[account.id]?[slot]?.state, cached.playlist.id == id {
+            return QueueStatus(state: cached, operation: operation, recoveryMessage: message)
         }
         do {
             let state = try await stableState(id, account: account, slot: slot)
@@ -149,7 +174,13 @@ actor QueueCoordinator {
             if state.items.contains(where: { $0.album?.id == album.id }) { return .alreadyQueued }
         }
 
-        let tracks = try await api.tracks(albumID: album.id).sorted { ($0.disc, $0.number) < ($1.disc, $1.number) }
+        let albumTracks: [Track]
+        if discoverySourceID != nil {
+            albumTracks = try await discoveryTracks.tracks(for: album, accountID: account.id)
+        } else {
+            albumTracks = try await api.tracks(albumID: album.id)
+        }
+        let tracks = albumTracks.sorted { ($0.disc, $0.number) < ($1.disc, $1.number) }
         var unavailable = tracks.compactMap { track -> String? in
             if let reason = track.unavailable { return "\(track.name) — \(reason)" }
             return track.uri == nil ? "\(track.name) — Spotifyの曲URIを取得できません" : nil
@@ -237,20 +268,24 @@ actor QueueCoordinator {
         busy = true
     }
 
-    private func stableState(_ id: String, account: SpotifyAccount, slot: PlaylistSlot = .queue) async throws -> PlaylistState {
-        let cached = cachedStates[account.id]?[slot]
+    private func stableState(_ id: String, account: SpotifyAccount, slot: PlaylistSlot = .queue,
+                             useCache: Bool = true) async throws -> PlaylistState {
+        let cached = useCache ? cachedStates[account.id]?[slot] : nil
         var playlist = try await api.playlist(id: id)
         var snapshot = try validate(playlist, account: account)
         for _ in 0..<3 {
-            if let cached, cached.playlist.id == id, cached.snapshot == snapshot {
-                return PlaylistState(playlist: playlist, snapshot: snapshot, items: cached.items)
+            if let cached, cached.state.playlist.id == id {
+                if cached.state.snapshot == snapshot {
+                    return PlaylistState(playlist: playlist, snapshot: snapshot, items: cached.state.items)
+                }
+                if cached.supersededSnapshots.contains(snapshot) { return cached.state }
             }
             let items = try await api.playlistItems(id: id)
             let after = try await api.playlist(id: id)
             let afterSnapshot = try validate(after, account: account)
             if snapshot == afterSnapshot {
                 let state = PlaylistState(playlist: after, snapshot: snapshot, items: items)
-                cachedStates[account.id, default: [:]][slot] = state
+                if useCache { cachedStates[account.id, default: [:]][slot] = CachedPlaylist(state: state) }
                 return state
             }
             playlist = after
@@ -327,6 +362,8 @@ actor QueueCoordinator {
         var state: PlaylistState
         if let initialState, initialState.playlist.id == change.playlistID {
             state = initialState
+        } else if change.attempt?.acknowledged == true {
+            state = try await confirmWrite(change, account: account, slot: slot)
         } else {
             state = try await stableState(change.playlistID, account: account, slot: slot)
         }
@@ -361,10 +398,11 @@ actor QueueCoordinator {
             change.attempt = WriteAttempt(sentAt: .now, acknowledged: false)
             record[keyPath: changeKey] = change
             try save(record, account)
+            let snapshot: String
             do {
                 switch change.kind {
-                case .append: try await api.append(batch, to: change.playlistID)
-                case .remove: try await api.remove(batch, from: change.playlistID, snapshot: change.snapshot)
+                case .append: snapshot = try await api.append(batch, to: change.playlistID)
+                case .remove: snapshot = try await api.remove(batch, from: change.playlistID, snapshot: change.snapshot)
                 }
             } catch {
                 if wasRejected(error) {
@@ -381,16 +419,48 @@ actor QueueCoordinator {
             }
 
             change.attempt?.acknowledged = true
+            change.attempt?.snapshot = snapshot
             record[keyPath: changeKey] = change
             try save(record, account)
-            state = try await stableState(change.playlistID, account: account, slot: slot)
+            state = try await confirmWrite(change, account: account, slot: slot)
         }
+    }
+
+    private func confirmWrite(_ change: QueueChange, account: SpotifyAccount, slot: PlaylistSlot) async throws -> PlaylistState {
+        let before = change.expected(after: change.completed)
+        let next = change.expected(after: min(change.completed + 100, change.uris.count))
+        let receipt = change.attempt?.snapshot
+        let cached = cachedStates[account.id]?[slot]
+        let superseded = cached?.state.playlist.id == change.playlistID ? cached?.supersededSnapshots ?? [] : []
+        for delay in [0, 350, 900] {
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            let state = try await stableState(change.playlistID, account: account, slot: slot, useCache: false)
+            let current = try entries(state)
+            let metadataLags = state.snapshot == change.snapshot || superseded.contains(state.snapshot)
+            if current == next, let snapshot = metadataLags ? receipt : state.snapshot {
+                // The items endpoint can reflect the write before the playlist metadata has its new snapshot.
+                var playlist = state.playlist
+                playlist.snapshot = snapshot
+                let verified = PlaylistState(playlist: playlist, snapshot: snapshot, items: state.items)
+                var previous = superseded
+                previous.insert(change.snapshot)
+                if metadataLags { previous.insert(state.snapshot) }
+                previous.remove(snapshot)
+                if previous.count > 8 { previous = Set([change.snapshot, state.snapshot]).subtracting([snapshot]) }
+                cachedStates[account.id, default: [:]][slot] = CachedPlaylist(state: verified, supersededSnapshots: previous)
+                return verified
+            }
+            guard current == next || (current == before && (metadataLags || state.snapshot == receipt)) else {
+                throw changed(for: slot)
+            }
+        }
+        throw AppError.playlistSyncPending
     }
 
     private func checkUncertain(_ attempt: WriteAttempt?) throws {
         guard let attempt else { return }
         if attempt.acknowledged {
-            throw AppError.queue("Spotifyが更新を受け付けました。反映を確認できるまで更新を保留します。")
+            throw AppError.playlistSyncPending
         }
         try waitForPossibleWrite(since: attempt.sentAt)
     }
@@ -465,6 +535,7 @@ private struct Entry: Codable, Equatable {
 private struct WriteAttempt: Codable {
     let sentAt: Date
     var acknowledged: Bool
+    var snapshot: String?
 }
 
 private struct QueueChange: Codable {

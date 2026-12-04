@@ -3,9 +3,9 @@ import Foundation
 
 actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
     static let saved = Album(id: "saveda", title: "夜明けのレコード", artist: "海辺のスタジオ",
-                             date: "2026-11-20", artwork: nil, trackCount: 3, restriction: nil)
+                             date: "2026-11-20", artwork: nil, trackCount: 3, restriction: nil, releaseKind: .album)
     static let recent = Album(id: "newb", title: "窓辺の音楽", artist: "凪の楽団",
-                              date: "2026-11-28", artwork: nil, trackCount: 2, restriction: nil)
+                              date: "2026-11-28", artwork: nil, trackCount: 2, restriction: nil, releaseKind: .single)
     static let profile = SpotifyAccount(id: "fixtureAccount", userID: "fixtureUser", name: "テストアカウント")
 
     private var connected: Bool
@@ -16,6 +16,8 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
     private var items: [PlaylistItem] = []
     private var version = 0
     private var currentPlayback: SpotifyPlayback?
+    private let delaysAppendConfirmation = ProcessInfo.processInfo.arguments.contains("-fixture-delayed-append-confirmation")
+    private var laggingPlaylistVersion: Int?
 
     init(connected: Bool = true, hasPublicPlaylist: Bool = false, hasDiscoveryPlaylist: Bool = false) {
         self.connected = connected
@@ -23,7 +25,8 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
         if hasDiscoveryPlaylist {
             let samples = [(Self.saved, 1), (Self.recent, 2), (Self.saved, 3), (Self.saved, 1)].map { album, number in
                 let uri = "spotify:track:\(album.id)\(number)"
-                let track = Track(uri: uri, name: "トラック \(number)", disc: 1, number: number, unavailable: nil)
+                let track = Track(uri: uri, name: "トラック \(number)", disc: 1, number: number, unavailable: nil,
+                                  durationMilliseconds: Self.duration(for: number))
                 return PlaylistItem(uri: uri, alternateURI: nil, album: album, track: track)
             }
             discoveryItems = ["fixtureDiscovery": samples, "fixtureOtherDiscovery": [samples[0]]]
@@ -68,9 +71,11 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
         let album = try album(id: albumID)
         return (1...(album.trackCount ?? 1)).map {
             Track(uri: "spotify:track:\(albumID)\($0)", name: "トラック \($0)",
-                  disc: 1, number: $0, unavailable: nil)
+                  disc: 1, number: $0, unavailable: nil, durationMilliseconds: Self.duration(for: $0))
         }
     }
+
+    private static func duration(for trackNumber: Int) -> Int { 200_000 + trackNumber * 10_000 }
 
     func playlists() -> [Playlist] {
         let queue = hasPublicPlaylist || description != nil ? [currentPlaylist] : []
@@ -97,9 +102,13 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
         return currentPlaylist
     }
 
-    func append(_ uris: [String], to id: String) throws {
+    func append(_ uris: [String], to id: String) async throws -> String {
         guard id == currentPlaylist.id else { throw AppError.forbidden }
         _ = try playlist(id: id)
+        if version == 0, delaysAppendConfirmation {
+            try await Task.sleep(for: .seconds(3))
+            laggingPlaylistVersion = version
+        }
         let albums = [Self.saved, Self.recent]
         items += uris.map { uri in
             let album = albums.first { uri.hasPrefix("spotify:track:" + $0.id) }
@@ -107,20 +116,25 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
             return PlaylistItem(uri: uri, alternateURI: nil, album: album, track: track)
         }
         version += 1
+        return String(version)
     }
 
-    func remove(_ uris: [String], from id: String, snapshot: String) throws {
-        guard try playlist(id: id).snapshot == snapshot else { throw AppError.invalidResponse }
+    func remove(_ uris: [String], from id: String, snapshot: String) throws -> String {
+        _ = try playlist(id: id)
         if discoveryItems[id] != nil {
+            let sourceVersion = discoveryVersions[id, default: 0]
+            guard snapshot == "source-\(sourceVersion)" else { throw AppError.invalidResponse }
             discoveryItems[id]?.removeAll { $0.uri.map(uris.contains) == true }
-            discoveryVersions[id, default: 0] += 1
-        } else {
-            items.removeAll { $0.uri.map(uris.contains) == true }
-            version += 1
+            discoveryVersions[id] = sourceVersion + 1
+            return "source-\(sourceVersion + 1)"
         }
+        guard snapshot == String(version) else { throw AppError.invalidResponse }
+        items.removeAll { $0.uri.map(uris.contains) == true }
+        version += 1
+        return String(version)
     }
 
-    func allowManualRetry() {}
+    func allowManualRetry() { laggingPlaylistVersion = nil }
 
     func play(trackURIs: [String]) throws {
         guard let uri = trackURIs.first, let item = items.first(where: { $0.uri == uri }) else { throw AppError.notFound }
@@ -133,7 +147,7 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
     private var currentPlaylist: Playlist {
         Playlist(id: "fixturePlaylist", name: hasPublicPlaylist ? "公開プレイリスト" : "次に聴く",
                  description: description, ownerID: Self.profile.userID, isPublic: hasPublicPlaylist,
-                 collaborative: false, snapshot: "\(version)")
+                 collaborative: false, snapshot: "\(laggingPlaylistVersion ?? version)")
     }
 
 }
@@ -141,7 +155,8 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
 struct FixtureMusicBrainz: MusicBrainzServing {
     func newReleases(offset: Int) async throws -> CatalogPage<ReleaseGroup> {
         let album = FixtureSpotify.recent
-        return CatalogPage(items: [ReleaseGroup(id: album.id, title: album.title, artist: album.artist, date: album.date)],
+        return CatalogPage(items: [ReleaseGroup(id: album.id, title: album.title, artist: album.artist,
+                                                date: album.date, trackCount: album.trackCount)],
                            nextOffset: nil)
     }
 
@@ -150,7 +165,12 @@ struct FixtureMusicBrainz: MusicBrainzServing {
         return ReleaseTracks(edition: FixtureSpotify.recent.title, tracks: tracks)
     }
 
-    func spotifyIDs(groupID: String) async throws -> [String] { [groupID] }
+    func spotifyIDs(groupID: String) async throws -> [String] {
+        if ProcessInfo.processInfo.arguments.contains("-fixture-spotify-editions") {
+            return [groupID, FixtureSpotify.saved.id]
+        }
+        return [groupID]
+    }
     func allowManualRetry() async {}
 }
 #endif

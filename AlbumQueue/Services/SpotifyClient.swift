@@ -95,15 +95,19 @@ struct SpotifyClient: SpotifyServing, SpotifyPlaybackServing {
         return result.playlist
     }
 
-    func append(_ uris: [String], to id: String) async throws {
+    func append(_ uris: [String], to id: String) async throws -> String {
         guard id.isSpotifyID, (1...100).contains(uris.count) else { throw AppError.invalidResponse }
-        let _: SnapshotDTO = try await write("POST", to: url("playlists/\(id)/items"), body: AppendDTO(uris: uris))
+        let result: SnapshotDTO = try await write("POST", to: url("playlists/\(id)/items"), body: AppendDTO(uris: uris))
+        guard !result.snapshot_id.isEmpty else { throw AppError.invalidResponse }
+        return result.snapshot_id
     }
 
-    func remove(_ uris: [String], from id: String, snapshot: String) async throws {
+    func remove(_ uris: [String], from id: String, snapshot: String) async throws -> String {
         guard id.isSpotifyID, (1...100).contains(uris.count) else { throw AppError.invalidResponse }
         let body = RemoveDTO(items: uris.map { .init(uri: $0) }, snapshot_id: snapshot)
-        let _: SnapshotDTO = try await write("DELETE", to: url("playlists/\(id)/items"), body: body)
+        let result: SnapshotDTO = try await write("DELETE", to: url("playlists/\(id)/items"), body: body)
+        guard !result.snapshot_id.isEmpty else { throw AppError.invalidResponse }
+        return result.snapshot_id
     }
 
     func play(trackURIs: [String]) async throws {
@@ -300,6 +304,7 @@ private struct TrackDTO: Decodable {
     let name: String
     let disc_number: Int
     let track_number: Int
+    let duration_ms: Int?
     let is_playable: Bool?
     let is_local: Bool?
     let restrictions: RestrictionDTO?
@@ -312,7 +317,7 @@ private struct TrackDTO: Decodable {
             else if is_local == true || original?.hasPrefix("spotify:track:") != true { reason = "Spotifyの曲URIを取得できません" }
         }
         return Track(uri: original, name: name, disc: disc_number, number: track_number,
-                     unavailable: reason, alternateURI: original == uri ? nil : uri)
+                     unavailable: reason, alternateURI: original == uri ? nil : uri, durationMilliseconds: duration_ms)
     }
 }
 
@@ -339,6 +344,7 @@ private struct PlaylistItemDTO: Decodable {
         let name: String?
         let disc_number: Int?
         let track_number: Int?
+        let duration_ms: Int?
         let is_local: Bool?
         let is_playable: Bool?
         let restrictions: RestrictionDTO?
@@ -350,7 +356,7 @@ private struct PlaylistItemDTO: Decodable {
             let unavailable = restrictions?.message ?? (is_playable == false ? "このアカウントでは再生できません" : nil)
             let original = linked_from?.uri ?? uri
             return Track(uri: original, name: name, disc: disc_number ?? 1, number: track_number ?? 0,
-                         unavailable: unavailable, alternateURI: original == uri ? nil : uri)
+                         unavailable: unavailable, alternateURI: original == uri ? nil : uri, durationMilliseconds: duration_ms)
         }
     }
     let is_local: Bool?

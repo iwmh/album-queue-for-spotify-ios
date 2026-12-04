@@ -76,11 +76,6 @@ struct SpotifyAlbumDetail: View {
 }
 
 struct MusicBrainzDetail: View {
-    enum Action: String {
-        case open, add
-        var title: String { self == .open ? "Spotifyで開く" : "「次に聴く」に追加" }
-    }
-
     let group: ReleaseGroup
     let state: AppState
     @Environment(\.openURL) private var openURL
@@ -91,7 +86,7 @@ struct MusicBrainzDetail: View {
     @State private var matching = false
     @State private var matchMessage: String?
     @State private var candidates: [Album] = []
-    @State private var action: Action?
+    @State private var choosingEdition = false
 
     var body: some View {
         List {
@@ -99,7 +94,7 @@ struct MusicBrainzDetail: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(group.title).font(.title2.bold())
                     Text(group.artist).font(.headline).foregroundStyle(.secondary)
-                    Text("初出 \(group.date ?? "不明")").font(.subheadline).foregroundStyle(.secondary)
+                    Text(group.date ?? "発売日不明").font(.subheadline).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 5)
                 Link("出典のMusicBrainzで開く", destination: group.sourceURL)
@@ -108,14 +103,10 @@ struct MusicBrainzDetail: View {
                 if state.account == nil {
                     SpotifySignInRow(state: state)
                 } else {
-                    Button { Task { await match(.open) } } label: {
-                        Label(Action.open.title, systemImage: "arrow.up.right")
+                    Button { Task { await openInSpotify() } } label: {
+                        Label("Spotifyで開く", systemImage: "arrow.up.right")
                     }
                     .disabled(matching || state.accountBusy)
-                    Button { Task { await match(.add) } } label: {
-                        Label(Action.add.title, systemImage: "plus")
-                    }
-                    .disabled(matching || state.queueBusy || state.accountBusy || state.playbackStarting || state.queueStatus?.pending == true)
                 }
                 if matching { ProgressView("Spotifyで照合中") }
                 if let matchMessage { Text(matchMessage).foregroundStyle(.secondary) }
@@ -137,15 +128,13 @@ struct MusicBrainzDetail: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadTracks() }
         .refreshable { await loadTracks(manual: true) }
-        .sheet(isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } })) {
+        .sheet(isPresented: $choosingEdition) {
             NavigationStack {
                 List(candidates) { album in
                     NavigationLink {
-                        SpotifyCandidateDetail(album: album, actionTitle: action?.title ?? Action.open.title) {
-                            if let action {
-                                self.action = nil
-                                Task { await run(action, album: album) }
-                            }
+                        SpotifyCandidateDetail(album: album) {
+                            choosingEdition = false
+                            openURL(album.spotifyURL)
                         }
                     } label: {
                         SpotifyAlbumRow(album: album, showsCount: true)
@@ -155,7 +144,7 @@ struct MusicBrainzDetail: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("キャンセル") { action = nil }
+                        Button("キャンセル") { choosingEdition = false }
                     }
                 }
             }
@@ -178,7 +167,7 @@ struct MusicBrainzDetail: View {
         } catch {}
     }
 
-    private func match(_ action: Action) async {
+    private func openInSpotify() async {
         guard !matching, let accountID = state.account?.id else { return }
         matching = true
         matchMessage = nil
@@ -192,34 +181,26 @@ struct MusicBrainzDetail: View {
             if results.isEmpty {
                 matchMessage = "Spotifyで未確認"
             } else if results.count == 1, let album = results.first {
-                await run(action, album: album)
+                openURL(album.spotifyURL)
             } else {
                 candidates = results
-                self.action = action
+                choosingEdition = true
             }
         } catch where !Task.isCancelled {
             if case AppError.signInRequired = error { state.show(error) }
             else { matchMessage = error.localizedDescription }
         } catch {}
     }
-
-    private func run(_ action: Action, album: Album) async {
-        switch action {
-        case .open: openURL(album.spotifyURL)
-        case .add: await state.add(album)
-        }
-    }
 }
 
 private struct SpotifyCandidateDetail: View {
     let album: Album
-    let actionTitle: String
     let choose: () -> Void
 
     var body: some View {
         List {
             Link(destination: album.spotifyURL) { SpotifyAlbumRow(album: album, showsCount: true) }
-            Button(actionTitle, action: choose)
+            Button("Spotifyで開く", action: choose)
         }
         .navigationTitle("Spotifyの版")
     }

@@ -7,7 +7,7 @@ struct ClientTests {
         let transport = ScriptedHTTP([
             .init("GET", "/v1/albums/a/tracks", body: """
                 {"offset":0,"next":"https://api.spotify.com/v1/albums/a/tracks?offset=1","items":[
-                 {"uri":"spotify:track:a2","name":"終曲","disc_number":2,"track_number":1}]}
+                 {"uri":"spotify:track:a2","name":"終曲","disc_number":2,"track_number":1,"duration_ms":250000}]}
                 """),
             .init("GET", "/v1/albums/a/tracks", offset: "1", body: """
                 {"offset":1,"next":null,"items":[
@@ -17,7 +17,7 @@ struct ClientTests {
             .init("GET", "/v1/playlists/queue/items", body: """
                 {"offset":0,"next":"https://api.spotify.com/v1/playlists/queue/items?offset=1","items":[
                   {"item":{"type":"track","uri":"spotify:track:a1","name":"序曲","disc_number":2,"track_number":1,
-                           "album":{"id":"a","name":"青"}}}]}
+                           "duration_ms":120000,"album":{"id":"a","name":"青","total_tracks":2}}}]}
                 """),
             .init("GET", "/v1/playlists/queue/items", offset: "1", body: """
                 {"offset":1,"next":null,"items":[{"item":null},
@@ -36,12 +36,15 @@ struct ClientTests {
         #expect(tracks.map(\.disc) == [1, 2])
         #expect(tracks.first?.uri == "spotify:track:a1")
         #expect(tracks.first?.unavailable?.contains("地域") == true)
+        #expect(tracks.last?.durationMilliseconds == 250_000)
         let playlist = try await client.playlistItems(id: "queue")
         #expect(playlist.map { $0.album?.id } == ["a", nil, nil, "b"])
         #expect(playlist.map(\.uri) == ["spotify:track:a1", nil, "spotify:episode:x", "spotify:track:b1"])
         #expect(playlist.first?.track?.name == "序曲")
         #expect(playlist.first?.track?.disc == 2)
         #expect(playlist.first?.track?.number == 1)
+        #expect(playlist.first?.track?.durationMilliseconds == 120_000)
+        #expect(playlist.first?.album?.trackCount == 2)
         #expect(try await client.savedAlbums().map(\.id) == ["a", "b"])
         #expect(await transport.remaining == 0)
     }
@@ -79,8 +82,8 @@ struct ClientTests {
         let api = SpotifyClient(transport: transport, access: access)
         let playlist = try await api.createPlaylist(marker: "marker")
         #expect(playlist.isPublic == false)
-        try await api.append(["spotify:track:a1"], to: playlist.id)
-        try await api.remove(["spotify:track:a1"], from: playlist.id, snapshot: "1")
+        #expect(try await api.append(["spotify:track:a1"], to: playlist.id) == "1")
+        #expect(try await api.remove(["spotify:track:a1"], from: playlist.id, snapshot: "1") == "2")
         #expect(await access.rejected == ["initial"])
         let requests = await transport.requests
         let create = try bodyOf(requests[0])
@@ -227,10 +230,22 @@ struct ClientTests {
     @Test func musicBrainzReleaseRelationsAndTrackListDecoding() async throws {
         let id = "5f8e505e-652d-4f1a-8492-4d71f842e982"
         let release = "26a1c4bf-5896-440e-bac8-97be98c48d8d"
+        let alternate = "8e534e53-9a1b-40d5-9cb6-8225ea65cdbe"
+        let secondGroup = "35c33a45-f8c3-40af-bf0b-5cb173c80d68"
+        let secondRelease = "fdf2c723-2eb4-42ce-9acc-2c00d37a6de6"
         let transport = ScriptedHTTP([
             .init("GET", "/ws/2/release-group", offset: "0", body: """
-                {"count":2,"release-groups":[{"id":"\(id)","title":"青","first-release-date":"2026-11-29",
-                  "artist-credit":[{"name":"A","joinphrase":" & "},{"name":"B"}]}]}
+                {"count":3,"release-groups":[
+                  {"id":"\(id)","title":"青","first-release-date":"2026-11-29",
+                   "artist-credit":[{"name":"A","joinphrase":" & "},{"name":"B"}],
+                   "releases":[{"id":"\(alternate)","title":"青 (Deluxe)","status":"Official"},
+                               {"id":"\(release)","title":"青","status":"Official"}]},
+                  {"id":"\(secondGroup)","title":"赤",
+                   "releases":[{"id":"\(secondRelease)","title":"赤","status":"Official"}]}]}
+                """),
+            .init("GET", "/ws/2/release", query: ["query": "reid:\(release) OR reid:\(secondRelease)", "limit": "2"],
+                  body: """
+                {"releases":[{"id":"\(secondRelease)","track-count":5},{"id":"\(release)","track-count":2}]}
                 """),
             .init("GET", "/ws/2/release", offset: "0", query: ["release-group": id], body: """
                 {"release-count":1,"releases":[{"id":"\(release)","title":"青","country":"JP","date":"2026-11-29",
@@ -248,7 +263,10 @@ struct ClientTests {
         let api = MusicBrainzClient(transport: transport, agent: agent)
         let first = try await api.newReleases(offset: 0)
         #expect(first.items.first?.artist == "A & B")
-        #expect(first.nextOffset == 1)
+        #expect(first.items.first?.date == "2026-11-29")
+        #expect(first.items.first?.artwork?.absoluteString == "https://coverartarchive.org/release-group/\(id)/front-250")
+        #expect(first.items.map(\.trackCount) == [2, 5])
+        #expect(first.nextOffset == 2)
         #expect(try await api.spotifyIDs(groupID: id) == ["a"])
         let tracks = try await api.tracks(groupID: id)
         #expect(tracks?.tracks.map(\.name) == ["序曲", "終曲"])

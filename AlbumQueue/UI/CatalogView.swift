@@ -13,6 +13,12 @@ struct CatalogView: View {
         let accountID: String?
     }
 
+    private struct EditionChoice: Identifiable {
+        let id: String
+        let accountID: String
+        let albums: [Album]
+    }
+
     let state: AppState
     @State private var source: Source
     @State private var query = ""
@@ -24,6 +30,9 @@ struct CatalogView: View {
     @State private var error: String?
     @State private var loading = false
     @State private var revision = 0
+    @State private var matchingReleaseID: String?
+    @State private var editionChoice: EditionChoice?
+    @State private var selectedEdition: (album: Album, accountID: String)?
 
     init(state: AppState, initialSource: Source) {
         self.state = state
@@ -73,19 +82,7 @@ struct CatalogView: View {
                             }
                         } else {
                             ForEach(groups) { group in
-                                NavigationLink {
-                                    MusicBrainzDetail(group: group, state: state)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(group.title).font(.headline)
-                                        Text(group.artist).font(.subheadline).foregroundStyle(.secondary)
-                                        Text("初出 \(group.date ?? "不明") · MusicBrainz")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    .padding(.vertical, 5)
-                                    .accessibilityElement(children: .combine)
-                                }
-                                .accessibilityIdentifier("release-group-\(group.id)")
+                                releaseRow(group)
                             }
                         }
                         if loading {
@@ -110,8 +107,108 @@ struct CatalogView: View {
                 AccountButton(state: state)
             }
         }
+        .sheet(item: $editionChoice, onDismiss: addSelectedEdition) { choice in
+            NavigationStack {
+                List(choice.albums) { album in
+                    Button {
+                        selectedEdition = (album, choice.accountID)
+                        editionChoice = nil
+                    } label: {
+                        SpotifyAlbumRow(album: album, showsCount: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("この版を「次に聴く」に追加します")
+                    .accessibilityIdentifier("add-edition-\(album.id)")
+                }
+                .navigationTitle("Spotifyの版を選択")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("キャンセル") { editionChoice = nil }
+                    }
+                }
+            }
+        }
         .task(id: key) { await load(key) }
         .refreshable { await load(key, manual: true) }
+    }
+
+    private func releaseRow(_ group: ReleaseGroup) -> some View {
+        HStack(spacing: 8) {
+            NavigationLink {
+                MusicBrainzDetail(group: group, state: state)
+            } label: {
+                HStack(spacing: 14) {
+                    AlbumArtwork(url: group.artwork)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(group.title).font(.headline)
+                        Text(group.artist).font(.subheadline).foregroundStyle(.secondary)
+                        let date = group.date.flatMap { $0.isEmpty ? nil : $0 } ?? "発売日不明"
+                        let count = group.trackCount.map { " · \($0)曲" } ?? ""
+                        Text(date + count).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 3)
+                .accessibilityElement(children: .combine)
+            }
+            .accessibilityIdentifier("release-group-\(group.id)")
+            if matchingReleaseID == group.id {
+                ProgressView().accessibilityLabel("Spotifyで照合中")
+                    .frame(width: 44, height: 44)
+            } else {
+                Button {
+                    Task { await addRelease(group) }
+                } label: {
+                    Image(systemName: "plus.circle")
+                        .font(.title2)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("「次に聴く」に追加")
+                .accessibilityHint(group.title)
+                .accessibilityIdentifier("add-release-\(group.id)")
+                .disabled(matchingReleaseID != nil || state.accountBusy || !state.checkedSavedSession ||
+                          state.queueBusy || state.playbackStarting || state.queueStatus?.pending == true)
+            }
+        }
+    }
+
+    private func addRelease(_ group: ReleaseGroup) async {
+        guard matchingReleaseID == nil, !state.accountBusy, !state.queueBusy,
+              !state.playbackStarting, state.queueStatus?.pending != true else { return }
+        matchingReleaseID = group.id
+        defer { matchingReleaseID = nil }
+        if state.account == nil { await state.signIn() }
+        guard let accountID = state.account?.id else { return }
+
+        await state.spotify.allowManualRetry()
+        await state.musicBrainz.allowManualRetry()
+        do {
+            let matcher = ReleaseMatcher(spotify: state.spotify, musicBrainz: state.musicBrainz)
+            let albums = try await matcher.matches(for: group)
+            guard state.account?.id == accountID, !Task.isCancelled else { return }
+            if albums.isEmpty {
+                throw AppError.service("「\(group.title)」はSpotifyで見つかりませんでした。")
+            }
+            if albums.count == 1, let album = albums.first {
+                await state.add(album)
+            } else {
+                editionChoice = EditionChoice(id: group.id, accountID: accountID, albums: albums)
+            }
+        } catch {
+            state.show(error)
+        }
+    }
+
+    private func addSelectedEdition() {
+        guard let selection = selectedEdition else { return }
+        selectedEdition = nil
+        Task {
+            guard state.account?.id == selection.accountID else { return }
+            await state.add(selection.album)
+        }
     }
 
     private func submit() {

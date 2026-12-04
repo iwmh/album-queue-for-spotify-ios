@@ -34,13 +34,52 @@ final class SpotifyWelcomeTests: XCTestCase {
         app.launch()
         XCTAssertTrue(release.waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["spotifyWelcome"].exists)
+        XCTAssertTrue(release.label.contains("2026-11-28"))
+        XCTAssertTrue(release.label.contains("2曲"))
+        XCTAssertFalse(release.label.contains("初出"))
+        XCTAssertFalse(release.label.contains("MusicBrainz"))
+
+        let add = app.buttons["add-release-newb"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.tap()
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 10))
+        XCTAssertTrue(confirmation.staticTexts["「窓辺の音楽」を追加しました。"].exists)
+        confirmation.buttons["閉じる"].tap()
+        XCTAssertTrue(release.exists)
+
+        app.tabBars.buttons["次に聴く"].tap()
+        XCTAssertTrue(app.buttons["album-actions-newb"].waitForExistence(timeout: 8))
     }
 
     @MainActor
-    private func launchSignedOut() -> XCUIApplication {
+    func testChooseSpotifyEditionFromMusicBrainzList() {
+        continueAfterFailure = false
+        let app = launchSignedOut(["-fixture-spotify-editions"])
+        let browse = app.buttons["browseWithoutSpotify"]
+        XCTAssertTrue(browse.waitForExistence(timeout: 10))
+        browse.tap()
+        let add = app.buttons["add-release-newb"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.tap()
+
+        let edition = app.buttons["add-edition-newb"]
+        XCTAssertTrue(edition.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["add-edition-saveda"].exists)
+        edition.tap()
+
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 10))
+        XCTAssertTrue(confirmation.staticTexts["「窓辺の音楽」を追加しました。"].exists)
+        confirmation.buttons["閉じる"].tap()
+        XCTAssertTrue(add.exists)
+    }
+
+    @MainActor
+    private func launchSignedOut(_ additionalArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["ALBUMQUEUE_FIXTURE_SESSION"] = UUID().uuidString
-        app.launchArguments = ["-fixture", "-fixture-signed-out", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launchArguments = ["-fixture", "-fixture-signed-out", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"] + additionalArguments
         app.launch()
         return app
     }

@@ -5,9 +5,25 @@ struct DiscoveryView: View {
     @State private var picker = false
     @State private var discard = false
     @State private var removal: Removal?
-    @State private var selection: Set<String> = []
-    @State private var result: DiscoveryAddResult?
-    @State private var adding = false
+    @State private var addMessage: String?
+    @State private var operation: Operation?
+    @AppStorage("discoveryReleaseFilter") private var releaseFilter = ReleaseFilter.all
+
+    private enum ReleaseFilter: String {
+        case all, albums
+    }
+
+    private enum Operation {
+        case adding, refreshing, confirming
+
+        var label: LocalizedStringKey {
+            switch self {
+            case .adding: "「次に聴く」に追加中"
+            case .refreshing: "発掘用プレイリストを読み込み中"
+            case .confirming: "Spotifyの反映状況を確認中"
+            }
+        }
+    }
 
     private struct Removal {
         let range: QueueRemoval
@@ -22,18 +38,25 @@ struct DiscoveryView: View {
     }
 
     private var canEdit: Bool {
-        !state.accountBusy && !state.queueBusy && !state.playbackStarting && !adding
+        !state.accountBusy && !state.queueBusy && !state.playbackStarting && operation == nil
+    }
+
+    private var progressLabel: LocalizedStringKey? {
+        if let operation { return operation.label }
+        if state.discoveryStatus == nil && (state.queueBusy || state.accountBusy) {
+            return Operation.refreshing.label
+        }
+        return nil
     }
 
     var body: some View {
-        let candidates = DiscoveryAlbum.candidates(from: playlist?.items ?? [])
-        let selectedIDs = selection.subtracting(queuedIDs)
-        let selectedAlbums = candidates.filter { selectedIDs.contains($0.id) }.map(\.album)
         List {
             if state.account == nil {
                 SpotifySignInRow(state: state)
             } else {
-                if let result { resultSection(result) }
+                if let addMessage {
+                    Section { Text(addMessage).accessibilityIdentifier("discovery-result") }
+                }
                 if let status = state.discoveryStatus {
                     if let message = status.recoveryMessage {
                         Section {
@@ -45,7 +68,13 @@ struct DiscoveryView: View {
                         }
                     }
                     if let playlist {
-                        sourceSection(playlist, candidates: candidates, pending: status.pending)
+                        Picker("表示する作品", selection: $releaseFilter) {
+                            Text("シングル・EPを含む").tag(ReleaseFilter.all)
+                            Text("アルバムのみ").tag(ReleaseFilter.albums)
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("discovery-release-filter")
+                        sourceSection(playlist, pending: status.pending)
                     } else if !status.pending {
                         Section {
                             Button("発掘用プレイリストを選ぶ") { picker = true }.disabled(!canEdit)
@@ -53,9 +82,7 @@ struct DiscoveryView: View {
                             Text("公開プレイリストの曲は、Spotifyの「…」→「他のプレイリストに追加」で自分のプレイリストへコピーすると、ここから取り込めます。")
                         }
                     }
-                } else if state.queueBusy || state.accountBusy {
-                    ProgressView("発掘用プレイリストを確認中")
-                } else {
+                } else if progressLabel == nil {
                     LoadFailure(message: "発掘用プレイリストを確認できませんでした。") { Task { await refresh(manual: true) } }
                 }
             }
@@ -77,8 +104,8 @@ struct DiscoveryView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            if !candidates.isEmpty { addBar(selectedAlbums) }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if state.account != nil { progressBanner }
         }
         .sheet(isPresented: $picker) {
             NavigationStack { DiscoverySourcePicker(state: state) }
@@ -102,25 +129,52 @@ struct DiscoveryView: View {
             if state.tab == .discovery && !state.accountBusy { await refresh() }
         }
         .refreshable { await refresh(manual: true) }
-        .onChange(of: playlist?.playlist.id) { _, _ in
-            selection = []
-            result = nil
-        }
-        .onChange(of: playlist?.snapshot) { _, _ in
-            selection.formIntersection(candidates.map(\.id))
+        .onChange(of: playlist?.playlist.id) { oldID, id in
+            if let id, id != oldID { addMessage = nil }
         }
     }
 
-    private func sourceSection(_ playlist: PlaylistState, candidates: [DiscoveryAlbum], pending: Bool) -> some View {
+    @ViewBuilder
+    private var progressBanner: some View {
+        let queuePending = state.queueStatus?.pending == true
+        let waiting = queuePending || state.discoveryStatus?.pending == true
+        let waitingStatus = queuePending ? state.queueStatus : state.discoveryStatus
+        if progressLabel != nil || waiting {
+            VStack(alignment: .leading, spacing: 8) {
+                if let progressLabel {
+                    ProgressView(progressLabel)
+                        .accessibilityIdentifier("discovery-progress")
+                } else {
+                    if waitingStatus?.operation != .synchronizing {
+                        Label("Spotifyの反映確認待ち", systemImage: "clock")
+                            .accessibilityIdentifier("discovery-pending")
+                    }
+                    Button("反映を確認") {
+                        Task { await refresh(manual: true, confirmQueue: queuePending) }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!canEdit)
+                    .accessibilityIdentifier("discovery-confirm")
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .background(.regularMaterial)
+        }
+    }
+
+    private func sourceSection(_ playlist: PlaylistState, pending: Bool) -> some View {
+        let candidates = visibleAlbums(in: playlist)
         let queued = queuedIDs
-        let groups = Dictionary(uniqueKeysWithValues: playlist.groups.map { ($0.id, $0) })
         return Section {
             if candidates.isEmpty {
-                Text("収録アルバムを取得できる曲がありません。").foregroundStyle(.secondary)
+                Text(releaseFilter == .albums ? "表示できるアルバムがありません。" : "収録アルバムを取得できる曲がありません。")
+                    .foregroundStyle(.secondary)
             }
             ForEach(candidates) { item in
-                albumRow(item, playlist: playlist, positions: groups[item.id]?.positions ?? [],
-                         queued: queued.contains(item.id), canRemove: canEdit && !pending)
+                albumRow(item, playlist: playlist, queued: queued.contains(item.id), pending: pending)
             }
         } header: {
             Text(playlist.playlist.name)
@@ -130,82 +184,53 @@ struct DiscoveryView: View {
         }
     }
 
-    private func addBar(_ albums: [Album]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if state.queueStatus?.pending == true {
-                Text("「次に聴く」で保留中の更新を確認してください。")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if !albums.isEmpty && state.discoveryStatus?.pending != true {
-                Text("追加できた作品の曲は発掘用プレイリストから外れます。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Button {
-                Task { await add(albums) }
-            } label: {
-                Group {
-                    if adding {
-                        ProgressView("追加中")
-                    } else if albums.isEmpty {
-                        Label("次に聴くに追加", systemImage: "plus")
-                    } else {
-                        Label("\(albums.count)作品を次に聴くに追加", systemImage: "plus")
-                    }
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(albums.isEmpty || !canEdit || state.queueStatus?.pending == true || state.discoveryStatus?.pending == true)
-            .accessibilityIdentifier("discovery-add")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.regularMaterial)
+    private func visibleAlbums(in playlist: PlaylistState) -> [QueuedAlbum] {
+        playlist.groups.filter { releaseFilter == .all || $0.album.releaseKind == .album }
     }
 
-    private func albumRow(_ item: DiscoveryAlbum, playlist: PlaylistState, positions: [Int],
-                          queued: Bool, canRemove: Bool) -> some View {
-        let selected = selection.contains(item.id) && !queued
-        return HStack(spacing: 12) {
-            Button {
-                if selected { selection.remove(item.id) }
-                else { selection.insert(item.id) }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: queued ? "checkmark.circle" : selected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                        .accessibilityHidden(true)
-                    AlbumArtwork(url: item.album.artwork, size: 42)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.album.title).font(.headline)
-                        Text(item.album.artist).font(.subheadline).foregroundStyle(.secondary)
-                        if queued {
-                            Text("次に聴くに追加済み").font(.caption).foregroundStyle(.secondary)
-                        } else if let kind = item.album.releaseKind?.label {
-                            Text(kind).font(.caption).foregroundStyle(.secondary)
-                        }
-                        if !item.sourceTrackNames.isEmpty {
-                            Text(sourceDescription(item.sourceTrackNames))
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                    }
-                    Spacer(minLength: 0)
+    private func albumRow(_ item: QueuedAlbum, playlist: PlaylistState, queued: Bool, pending: Bool) -> some View {
+        let canRemove = canEdit && !pending
+        let sourceDetails = AlbumTrackDetails.fromPlaylistTracks(
+            item.positions.compactMap { playlist.items[$0].track }, expectedCount: item.album.trackCount
+        )
+        return HStack(spacing: 9) {
+            AlbumArtwork(url: item.album.artwork, size: 42)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.album.title).font(.headline)
+                Text(item.album.artist).font(.subheadline).foregroundStyle(.secondary)
+                DiscoveryTrackDetailsView(state: state, album: item.album, sourceDetails: sourceDetails)
+                if queued {
+                    Text("次に聴くに追加済み").font(.caption).foregroundStyle(.secondary)
+                } else if let kind = item.album.releaseKind?.label {
+                    Text(kind).font(.caption).foregroundStyle(.secondary)
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(queued || adding)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier("discovery-album-\(item.id)")
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !queued {
+                Button {
+                    Task { await add(item.album, from: playlist.playlist.id) }
+                } label: {
+                    Label("「次に聴く」に追加", systemImage: "plus.circle")
+                        .labelStyle(.iconOnly)
+                        .font(.title2)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("「\(item.album.title)」を「次に聴く」に追加")
+                .accessibilityIdentifier("discovery-add-\(item.id)")
+                .disabled(!canEdit || pending || state.queueStatus?.pending == true)
+            }
 
             Menu {
                 Button("このアルバムまで発掘から外す", systemImage: "minus.circle", role: .destructive) {
                     selectRemoval(.throughAlbum(item.id), boundary: "「\(item.album.title)」の最後の曲", from: playlist)
                 }
                 .disabled(!canRemove)
-                if positions.count > 1 {
+                if item.positions.count > 1 {
                     Menu("曲を指定してここまで外す") {
-                        ForEach(positions, id: \.self) { position in
+                        ForEach(item.positions, id: \.self) { position in
                             let track = playlist.items[position].track
                             let name = track?.name ?? "曲名不明"
                             Button(trackTitle(track), role: .destructive) {
@@ -225,25 +250,6 @@ struct DiscoveryView: View {
         }
     }
 
-    private func sourceDescription(_ names: [String]) -> String {
-        let titles = names.prefix(2).joined(separator: "、")
-        return names.count > 2 ? "きっかけの曲  \(titles) ほか\(names.count - 2)曲" : "きっかけの曲  \(titles)"
-    }
-
-    private func resultSection(_ result: DiscoveryAddResult) -> some View {
-        Section("追加結果") {
-            Text("追加 \(result.added.count)作品 · 追加済み \(result.alreadyQueued.count)作品")
-                .accessibilityIdentifier("discovery-result")
-            ForEach(result.failures.indices, id: \.self) { index in
-                Text(result.failures[index]).font(.footnote).foregroundStyle(.secondary)
-            }
-            if result.stoppedEarly {
-                Text("残りの作品は選択したままです。問題を解消してから再試行できます。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-        }
-    }
-
     private func trackTitle(_ track: Track?) -> String {
         guard let track else { return "曲名不明" }
         guard track.number > 0 else { return track.name }
@@ -252,7 +258,8 @@ struct DiscoveryView: View {
     }
 
     private func selectRemoval(_ target: QueueRemoval.Target, boundary: String, from playlist: PlaylistState) {
-        guard let range = playlist.removal(target) else { return }
+        let visibleIDs = releaseFilter == .albums ? Set(visibleAlbums(in: playlist).map(\.id)) : nil
+        guard let range = playlist.removal(target, albumIDs: visibleIDs) else { return }
         let albumIDs = Set(range.positions.compactMap { playlist.items[$0].album?.id })
         removal = Removal(range: range, boundary: boundary, outsideQueueCount: albumIDs.subtracting(queuedIDs).count)
     }
@@ -263,19 +270,72 @@ struct DiscoveryView: View {
         return range + "\n現在「次に聴く」にない作品が\(item.outsideQueueCount)件含まれます。"
     }
 
-    private func refresh(manual: Bool = false) async {
-        await state.refreshQueue(manual: manual, slot: .discovery)
+    private func refresh(manual: Bool = false, confirmQueue: Bool = false) async {
+        guard canEdit, state.account != nil else { return }
+        operation = confirmQueue || state.discoveryStatus?.pending == true ? .confirming : .refreshing
+        defer { operation = nil }
+        if confirmQueue {
+            await state.refreshQueue(manual: manual)
+            guard state.queueStatus?.pending == false else { return }
+            addMessage = nil
+        }
+        await state.refreshQueue(manual: manual && !confirmQueue, slot: .discovery)
     }
 
-    private func add(_ albums: [Album]) async {
-        guard !adding, !albums.isEmpty else { return }
-        adding = true
-        result = nil
-        defer { adding = false }
-        if let outcome = await state.addDiscoveredAlbums(albums) {
-            selection.subtract(outcome.added.union(outcome.alreadyQueued))
-            result = outcome
+    private func add(_ album: Album, from sourceID: String) async {
+        guard canEdit else { return }
+        operation = .adding
+        addMessage = nil
+        defer { operation = nil }
+        guard let outcome = await state.addDiscoveredAlbum(album, from: sourceID), !Task.isCancelled else { return }
+        switch outcome {
+        case .success(.added): addMessage = "「\(album.title)」を追加しました。"
+        case .success(.alreadyQueued): addMessage = "「\(album.title)」はすでに「次に聴く」に含まれています。"
+        case .failure(AppError.playlistSyncPending): break
+        case .failure(let error): addMessage = "「\(album.title)」\n\(error.localizedDescription)"
         }
+    }
+}
+
+private struct DiscoveryTrackDetailsView: View {
+    let state: AppState
+    let album: Album
+    let sourceDetails: AlbumTrackDetails?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var catalogDetails: AlbumTrackDetails?
+    @State private var loaded = false
+
+    private var loadingAccountID: String? {
+        guard sourceDetails == nil, !loaded, state.tab == .discovery, scenePhase == .active,
+              !state.accountBusy, !state.queueBusy, state.queueStatus?.pending != true,
+              state.discoveryStatus?.pending != true else { return nil }
+        return state.account?.id
+    }
+
+    var body: some View {
+        let details = sourceDetails ?? catalogDetails
+        let count = (details?.count ?? album.trackCount).map { "\($0)曲" } ?? "曲数不明"
+        let duration = details?.durationMilliseconds.map(durationLabel)
+            ?? (loaded ? "再生時間不明" : "再生時間を取得中")
+        Text("\(count) · \(duration)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("discovery-metadata-\(album.id)")
+            .task(id: loadingAccountID) {
+                guard let accountID = loadingAccountID else { return }
+                let details = try? await state.queue.discoveryTrackDetails(for: album, accountID: accountID)
+                guard !Task.isCancelled, accountID == state.account?.id else { return }
+                catalogDetails = details
+                loaded = true
+            }
+    }
+
+    private func durationLabel(_ milliseconds: Int) -> String {
+        let seconds = milliseconds / 1_000
+        if seconds >= 3_600 {
+            return String(format: "%d:%02d:%02d", seconds / 3_600, (seconds / 60) % 60, seconds % 60)
+        }
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }
 

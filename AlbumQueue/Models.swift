@@ -25,29 +25,6 @@ enum SpotifyReleaseKind: String, Codable, Sendable {
     }
 }
 
-struct DiscoveryAlbum: Identifiable, Sendable {
-    let album: Album
-    private(set) var sourceTrackNames: [String] = []
-    var id: String { album.id }
-
-    static func candidates(from items: [PlaylistItem]) -> [Self] {
-        var albums: [Self] = []
-        var indexByID: [String: Int] = [:]
-        for item in items {
-            guard let album = item.album else { continue }
-            let index = indexByID[album.id] ?? albums.count
-            if index == albums.count {
-                indexByID[album.id] = index
-                albums.append(Self(album: album))
-            }
-            if let name = item.track?.name, !name.isEmpty, !albums[index].sourceTrackNames.contains(name) {
-                albums[index].sourceTrackNames.append(name)
-            }
-        }
-        return albums
-    }
-}
-
 struct Track: Hashable, Sendable {
     let uri: String?
     let name: String
@@ -55,6 +32,7 @@ struct Track: Hashable, Sendable {
     let number: Int
     let unavailable: String?
     var alternateURI: String?
+    var durationMilliseconds: Int?
 
     var spotifyURL: URL? {
         let prefix = "spotify:track:"
@@ -65,13 +43,47 @@ struct Track: Hashable, Sendable {
     }
 }
 
+struct AlbumTrackDetails: Sendable {
+    let count: Int
+    let durationMilliseconds: Int?
+
+    init?(tracks: [Track], expectedCount: Int?) {
+        guard !tracks.isEmpty, expectedCount == nil || expectedCount == tracks.count else { return nil }
+        count = tracks.count
+        let durations = tracks.compactMap(\.durationMilliseconds).filter { $0 > 0 }
+        durationMilliseconds = durations.count == count ? durations.reduce(0, +) : nil
+    }
+
+    static func fromPlaylistTracks(_ tracks: [Track], expectedCount: Int?) -> Self? {
+        guard let expectedCount else { return nil }
+        var positions: Set<TrackPosition> = []
+        let distinct = tracks.filter { track in
+            guard track.disc > 0, track.number > 0, (track.durationMilliseconds ?? 0) > 0 else { return false }
+            return positions.insert(TrackPosition(disc: track.disc, number: track.number)).inserted
+        }
+        return Self(tracks: distinct, expectedCount: expectedCount)
+    }
+
+    private struct TrackPosition: Hashable {
+        let disc: Int
+        let number: Int
+    }
+}
+
 struct ReleaseGroup: Hashable, Identifiable, Sendable {
     let id: String
     let title: String
     let artist: String
     let date: String?
     var creditedArtists: [String] = []
+    var trackCount: Int?
     var sourceURL: URL { URL(string: "https://musicbrainz.org/release-group")!.appendingPathComponent(id) }
+
+    var artwork: URL? {
+        guard UUID(uuidString: id) != nil else { return nil }
+        return URL(string: "https://coverartarchive.org/release-group")!
+            .appending(path: id).appending(path: "front-250")
+    }
 }
 
 struct ReleaseTracks: Sendable {
@@ -97,7 +109,7 @@ struct Playlist: Hashable, Identifiable, Sendable {
     let ownerID: String
     let isPublic: Bool?
     let collaborative: Bool?
-    let snapshot: String?
+    var snapshot: String?
 
     var spotifyURL: URL { URL(string: "https://open.spotify.com/playlist")!.appendingPathComponent(id) }
 
@@ -164,8 +176,8 @@ struct PlaylistState: Sendable {
         return groups
     }
 
-    func removal(_ target: QueueRemoval.Target) -> QueueRemoval? {
-        let albums = groups
+    func removal(_ target: QueueRemoval.Target, albumIDs: Set<String>? = nil) -> QueueRemoval? {
+        let albums = groups.filter { albumIDs?.contains($0.id) ?? true }
         let displayedPositions = albums.flatMap(\.positions)
         let positions: [Int]
         switch target {
@@ -215,6 +227,7 @@ enum AppError: LocalizedError, Sendable {
     case invalidResponse
     case service(String)
     case queue(String)
+    case playlistSyncPending
     case unavailable([String])
 
     var errorDescription: String? {
@@ -239,6 +252,8 @@ enum AppError: LocalizedError, Sendable {
             "Spotifyへのリクエストに失敗しました（HTTP \(status)）。"
         case .invalidResponse:
             "サービスから受け取ったデータを確認できませんでした。"
+        case .playlistSyncPending:
+            "Spotifyのリストを同期中です。"
         case .unavailable(let tracks):
             "全曲を追加できません。\n" + tracks.joined(separator: "\n")
         }
@@ -255,8 +270,8 @@ protocol SpotifyServing: Sendable {
     func playlist(id: String) async throws -> Playlist
     func playlistItems(id: String) async throws -> [PlaylistItem]
     func createPlaylist(marker: String) async throws -> Playlist
-    func append(_ uris: [String], to id: String) async throws
-    func remove(_ uris: [String], from id: String, snapshot: String) async throws
+    @discardableResult func append(_ uris: [String], to id: String) async throws -> String
+    @discardableResult func remove(_ uris: [String], from id: String, snapshot: String) async throws -> String
     func allowManualRetry() async
 }
 

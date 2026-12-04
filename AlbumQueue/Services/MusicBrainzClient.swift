@@ -31,11 +31,38 @@ actor MusicBrainzClient: MusicBrainzServing {
             .init(name: "limit", value: "50"), .init(name: "offset", value: String(offset))
         ])
         let next = offset + dto.groups.count
+        let trackCounts = try await catalogTrackCounts(releaseIDs: dto.groups.compactMap(\.preferredReleaseID))
         let groups = dto.groups.map {
             ReleaseGroup(id: $0.id, title: $0.title, artist: $0.credits.map { $0.name + ($0.joinphrase ?? "") }.joined(),
-                         date: $0.date, creditedArtists: $0.credits.map(\.name))
+                         date: $0.date, creditedArtists: $0.credits.map(\.name),
+                         trackCount: $0.preferredReleaseID.flatMap { trackCounts[$0] })
         }
         return CatalogPage(items: groups, nextOffset: next < dto.count && next > offset ? next : nil)
+    }
+
+    private func catalogTrackCounts(releaseIDs: [String]) async throws -> [String: Int] {
+        var counts: [String: Int] = [:]
+        // Keep the exact-ID search URLs short. A catalog page has at most 50 groups.
+        let batchSize = 25
+        for start in stride(from: 0, to: releaseIDs.count, by: batchSize) {
+            let batch = releaseIDs[start..<min(start + batchSize, releaseIDs.count)]
+            let terms = batch.map { "reid:\($0)" }.joined(separator: " OR ")
+            do {
+                let result: ReleaseCountSearchDTO = try await get("release", [
+                    .init(name: "query", value: terms), .init(name: "limit", value: String(batch.count))
+                ])
+                for release in result.releases {
+                    if let count = release.trackCount, count > 0 {
+                        counts[release.id] = count
+                    }
+                }
+            } catch {
+                try Task.checkCancellation()
+                // Titles and artwork are still usable if the supplemental search fails.
+                break
+            }
+        }
+        return counts
     }
 
     func tracks(groupID: String) async throws -> ReleaseTracks? {
@@ -199,12 +226,27 @@ struct ReleaseMatcher: Sendable {
 private struct GroupSearchDTO: Decodable {
     struct Group: Decodable {
         struct Credit: Decodable { let name: String; let joinphrase: String? }
+        struct Release: Decodable {
+            let id: String
+            let title: String?
+            let status: String?
+            let date: String?
+        }
         let id: String
         let title: String
         let date: String?
         let credits: [Credit]
+        let releases: [Release]
+
+        var preferredReleaseID: String? {
+            releases.filter { UUID(uuidString: $0.id) != nil }.min {
+                ($0.status == "Official" ? 0 : 1, $0.title == title ? 0 : 1, $0.date ?? "9999") <
+                ($1.status == "Official" ? 0 : 1, $1.title == title ? 0 : 1, $1.date ?? "9999")
+            }?.id
+        }
+
         enum CodingKeys: String, CodingKey {
-            case id, title
+            case id, title, releases
             case date = "first-release-date", credits = "artist-credit"
         }
         init(from decoder: Decoder) throws {
@@ -213,11 +255,21 @@ private struct GroupSearchDTO: Decodable {
             title = try values.decode(String.self, forKey: .title)
             date = try values.decodeIfPresent(String.self, forKey: .date)
             credits = try values.decodeIfPresent([Credit].self, forKey: .credits) ?? []
+            releases = try values.decodeIfPresent([Release].self, forKey: .releases) ?? []
         }
     }
     let count: Int
     let groups: [Group]
     enum CodingKeys: String, CodingKey { case count; case groups = "release-groups" }
+}
+
+private struct ReleaseCountSearchDTO: Decodable {
+    struct Release: Decodable {
+        let id: String
+        let trackCount: Int?
+        enum CodingKeys: String, CodingKey { case id; case trackCount = "track-count" }
+    }
+    let releases: [Release]
 }
 
 private struct ReleaseBrowseDTO: Decodable {
