@@ -103,3 +103,21 @@ xcodebuild -project AlbumQueue.xcodeproj -scheme AlbumQueue \
 6. App Store Connectの **TestFlight → Internal Testing** で内部グループを作り、ビルドと本人のApp Store Connectユーザーを追加します。iPhoneのTestFlightで招待を開き、ビルドをインストールします。TestFlightビルドの有効期間は90日です。次回はビルド番号を上げてArchiveします。[内部テスターの追加](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/)
 
 実機認証、Spotify上の再生とお気に入り操作、日本アカウントでの実際の候補照合、署名済みアーカイブとTestFlightは、本人の設定と端末で確認する項目です。
+
+### GitHub Actionsから内部TestFlightにアップロード
+
+GitHubの **Actions → Build and upload to TestFlight → Run workflow** でブランチを `main` にし、未使用のビルド番号を入力します。Xcode 27のGitHubホストランナーで署名付きReleaseアーカイブを作成し、内部TestFlight用としてApp Store Connectにアップロードします。Appleによるビルド処理の後、内部テストグループで利用できます。
+
+初回はGitHubの **Settings → Secrets and variables → Actions** で次の **Repository secrets** を登録します。署名には、AlbumQueueのBundle IDとAssociated Domainsに対応した **App Store Connect** 用のプロビジョニングプロファイルを使います。
+
+| Secret | 入力する値 |
+| --- | --- |
+| `TESTFLIGHT_XCCONFIG_BASE64` | 実機ビルドに使っている `Configuration/Local.xcconfig` をBase64に変換した値 |
+| `IOS_DISTRIBUTION_CERTIFICATE_BASE64` | Apple Distribution証明書と秘密鍵を含む `.p12` をBase64に変換した値 |
+| `IOS_DISTRIBUTION_CERTIFICATE_PASSWORD` | `.p12` の書き出し時に設定したパスワード |
+| `IOS_PROVISIONING_PROFILE_BASE64` | App Store Connect用の `.mobileprovision` をBase64に変換した値 |
+| `APP_STORE_CONNECT_KEY_BASE64` | App Store Connectの **Developer** ロールのチームAPIキー `.p8` をBase64に変換した値 |
+
+同じ画面の **Variables** に `APP_STORE_CONNECT_KEY_ID` と `APP_STORE_CONNECT_ISSUER_ID` を登録します。両方ともApp Store Connectの **Users and Access → Integrations** で確認できます。MacでファイルをBase64に変換し、クリップボードでGitHubの設定画面に渡すには `base64 -i <ファイル> | pbcopy` を使います。
+
+ワークフローでは、配布用の秘密情報を一時ファイルと一時キーチェーンに置き、終了時に削除します。GitHubの実行ログには処理段階と結果を表示します。 [Xcodeの署名情報をGitHub Actionsに設定する](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications) · [Appleのビルドアップロード手順](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds)
