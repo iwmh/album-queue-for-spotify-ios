@@ -54,6 +54,13 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
     }
 
     func search(_ query: String, offset: Int) -> CatalogPage<Album> {
+        if query == "tag:new", ProcessInfo.processInfo.arguments.contains("-fixture-paginated-catalog") {
+            switch offset {
+            case 0: return CatalogPage(items: [], nextOffset: 10)
+            case 10: return CatalogPage(items: [Self.recent], nextOffset: 20)
+            default: return CatalogPage(items: [Self.saved], nextOffset: nil)
+            }
+        }
         let items = [Self.recent, Self.saved].filter {
             query == "tag:new" || $0.title.contains(query) || $0.artist.contains(query)
         }
@@ -154,10 +161,11 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
 
 struct FixtureMusicBrainz: MusicBrainzServing {
     func newReleases(offset: Int) async throws -> CatalogPage<ReleaseGroup> {
-        let album = FixtureSpotify.recent
+        let paginated = ProcessInfo.processInfo.arguments.contains("-fixture-paginated-catalog")
+        let album = paginated && offset > 0 ? FixtureSpotify.saved : FixtureSpotify.recent
         return CatalogPage(items: [ReleaseGroup(id: album.id, title: album.title, artist: album.artist,
                                                 date: album.date, trackCount: album.trackCount)],
-                           nextOffset: nil)
+                           nextOffset: paginated && offset == 0 ? 50 : nil)
     }
 
     func tracks(groupID: String) async throws -> ReleaseTracks? {

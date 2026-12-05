@@ -9,6 +9,7 @@ final class AppState {
     let spotify: any SpotifyServing
     let musicBrainz: any MusicBrainzServing
     let queue: QueueCoordinator
+    let catalog: ReleaseCatalog
     private let signingIn: any SpotifySigningIn
     private let player: any SpotifyPlaybackServing
 
@@ -35,6 +36,7 @@ final class AppState {
          signingIn: any SpotifySigningIn, queue: QueueCoordinator, player: any SpotifyPlaybackServing) {
         self.spotify = spotify
         self.musicBrainz = musicBrainz
+        catalog = ReleaseCatalog(spotify: spotify, musicBrainz: musicBrainz)
         self.signingIn = signingIn
         self.queue = queue
         self.player = player

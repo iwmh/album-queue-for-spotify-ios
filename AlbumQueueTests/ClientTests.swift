@@ -3,6 +3,41 @@ import Testing
 @testable import AlbumQueue
 
 struct ClientTests {
+    @Test @MainActor func catalogBrowsesWithoutKeywordsAndRetainsPagesAfterRetry() async throws {
+        let transport = ScriptedHTTP([
+            .init("GET", "/v1/search", offset: "0", query: ["q": "tag:new", "type": "album"], body: """
+                {"albums":{"offset":0,"next":"https://api.spotify.com/v1/search?offset=10",
+                           "items":[{"id":"single","name":"シングル","album_type":"single"}]}}
+                """),
+            .init("GET", "/v1/search", offset: "10", body: """
+                {"albums":{"offset":10,"next":"https://api.spotify.com/v1/search?offset=20",
+                           "items":[{"id":"a","name":"青","album_type":"album"}]}}
+                """),
+            .init("GET", "/v1/search", offset: "20", status: 500, body: "{}"),
+            .init("GET", "/v1/search", offset: "20", body: """
+                {"albums":{"offset":20,"next":null,
+                           "items":[{"id":"b","name":"白","album_type":"album"}]}}
+                """)
+        ])
+        let catalog = ReleaseCatalog(spotify: SpotifyClient(transport: transport, access: AccessFixture()),
+                                     musicBrainz: Relations(ids: []))
+        let request = ReleaseCatalog.Request(source: .spotify, query: "", accountID: "account")
+        try await catalog.load(request)
+        #expect(catalog.listing(for: request).albums.map(\.id) == ["a"])
+        #expect(catalog.listing(for: request).nextOffset == 20)
+        try await catalog.load(request, mode: .nextPage)
+        #expect(catalog.listing(for: request).albums.map(\.id) == ["a"])
+        #expect(catalog.listing(for: request).failedLoad == .nextPage)
+        #expect(catalog.listing(for: request).error != nil)
+
+        try await catalog.load(request, mode: .nextPage, manual: true)
+        try await catalog.load(request)
+        #expect(catalog.listing(for: request).albums.map(\.id) == ["a", "b"])
+        #expect(catalog.listing(for: request).error == nil)
+        #expect(catalog.listing(for: request).nextOffset == nil)
+        #expect(await transport.requests.count == 4)
+    }
+
     @Test func spotifyPagesTrackOrderAndParsesDevelopmentModeItems() async throws {
         let transport = ScriptedHTTP([
             .init("GET", "/v1/albums/a/tracks", body: """
