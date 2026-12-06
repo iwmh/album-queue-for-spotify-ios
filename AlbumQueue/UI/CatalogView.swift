@@ -7,6 +7,11 @@ struct CatalogView: View {
         let albums: [Album]
     }
 
+    private struct NextPage: Hashable {
+        let request: ReleaseCatalog.Request
+        let offset: Int
+    }
+
     let state: AppState
     let initialSource: ReleaseCatalog.Source
     @State private var matchingReleaseID: String?
@@ -27,58 +32,64 @@ struct CatalogView: View {
         @Bindable var catalog = state.catalog
         let request = key
         let listing = catalog.listing(for: request)
-        List {
-            Section {
-                Picker("情報源", selection: Binding(get: { source }, set: { catalog.source = $0 })) {
-                    ForEach(ReleaseCatalog.Source.allCases) { source in Text(source.rawValue).tag(source) }
-                }
-                .pickerStyle(.segmented)
-                if source == .spotify, state.account != nil, catalog.showsSpotifySearch {
-                    TextField("作品名・アーティスト名", text: $catalog.query)
-                        .submitLabel(.search)
-                        .onSubmit { submit() }
-                    HStack {
-                        Button("検索") { submit() }
-                            .disabled(catalog.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Spacer()
-                        Button("新譜に戻る") {
-                            catalog.query = ""
-                            catalog.submitted = ""
-                            catalog.showsSpotifySearch = false
-                        }
-                    }
-                    .buttonStyle(.borderless)
-                }
+        VStack(spacing: 0) {
+            Picker("情報源", selection: Binding(get: { source }, set: { catalog.source = $0 })) {
+                ForEach(ReleaseCatalog.Source.allCases) { source in Text(source.rawValue).tag(source) }
             }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .background(.bar)
 
-            if source == .spotify, state.account == nil {
-                SpotifySignInRow(state: state)
-            } else {
-                Section(request.query.isEmpty ? "直近2週間" : "検索結果") {
-                    if source == .spotify {
-                        ForEach(listing.albums) { album in
-                            NavigationLink {
-                                SpotifyAlbumDetail(album: album, state: state)
-                            } label: {
-                                SpotifyAlbumRow(album: album)
+            List {
+                if source == .spotify, state.account != nil, catalog.showsSpotifySearch {
+                    Section {
+                        TextField("作品名・アーティスト名", text: $catalog.query)
+                            .submitLabel(.search)
+                            .onSubmit { submit() }
+                        HStack {
+                            Button("検索") { submit() }
+                                .disabled(catalog.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            Spacer()
+                            Button("新譜に戻る") {
+                                catalog.query = ""
+                                catalog.submitted = ""
+                                catalog.showsSpotifySearch = false
                             }
-                            .accessibilityIdentifier("album-\(album.id)")
                         }
-                    } else {
-                        ForEach(listing.groups) { group in
-                            releaseRow(group)
-                        }
+                        .buttonStyle(.borderless)
                     }
-                    if let error = listing.error {
-                        LoadFailure(message: error) {
-                            Task { await load(request, mode: listing.failedLoad ?? .refresh, manual: true) }
+                }
+
+                if source == .spotify, state.account == nil {
+                    SpotifySignInRow(state: state)
+                } else {
+                    Section(request.query.isEmpty ? "直近2週間" : "検索結果") {
+                        if source == .spotify {
+                            ForEach(listing.albums) { album in
+                                NavigationLink {
+                                    SpotifyAlbumDetail(album: album, state: state)
+                                } label: {
+                                    SpotifyAlbumRow(album: album)
+                                }
+                                .accessibilityIdentifier("album-\(album.id)")
+                            }
+                        } else {
+                            ForEach(listing.groups) { group in
+                                releaseRow(group)
+                            }
                         }
-                    } else if listing.isLoading || !listing.hasLoaded {
-                        ProgressView("読み込み中")
-                    } else if listing.nextOffset != nil {
-                        Button("次の結果を読み込む") { Task { await load(request, mode: .nextPage) } }
-                    } else if listing.albums.isEmpty && listing.groups.isEmpty {
-                        Text("作品が見つかりませんでした。").foregroundStyle(.secondary)
+                        if let error = listing.error {
+                            LoadFailure(message: error) {
+                                Task { await load(request, mode: listing.failedLoad ?? .refresh, manual: true) }
+                            }
+                        } else if let offset = listing.nextOffset {
+                            nextPageRow(NextPage(request: request, offset: offset), isLoading: listing.isLoading)
+                        } else if listing.isLoading || !listing.hasLoaded {
+                            ProgressView("読み込み中")
+                        } else if listing.albums.isEmpty && listing.groups.isEmpty {
+                            Text("作品が見つかりませんでした。").foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -121,6 +132,22 @@ struct CatalogView: View {
             await load(request)
         }
         .refreshable { await load(request, mode: .refresh, manual: true) }
+    }
+
+    private func nextPageRow(_ page: NextPage, isLoading: Bool) -> some View {
+        ProgressView("読み込み中")
+            .opacity(isLoading ? 1 : 0)
+            .accessibilityHidden(!isLoading)
+            .onScrollVisibilityChange(threshold: 0.9) { isVisible in
+                guard isVisible else { return }
+                Task {
+                    let listing = state.catalog.listing(for: page.request)
+                    guard state.tab == .new, key == page.request, listing.nextOffset == page.offset,
+                          !listing.isLoading, listing.error == nil else { return }
+                    await load(page.request, mode: .nextPage)
+                }
+            }
+            .id(page)
     }
 
     private func releaseRow(_ group: ReleaseGroup) -> some View {

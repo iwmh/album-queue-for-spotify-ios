@@ -6,6 +6,10 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
                              date: "2026-11-20", artwork: nil, trackCount: 3, restriction: nil, releaseKind: .album)
     static let recent = Album(id: "newb", title: "窓辺の音楽", artist: "凪の楽団",
                               date: "2026-11-28", artwork: nil, trackCount: 2, restriction: nil, releaseKind: .single)
+    static let catalogFirstPage = [recent] + (1...12).map { number in
+        Album(id: "release\(number)", title: "新譜 \(number)", artist: "凪の楽団",
+              date: "2026-11-27", artwork: nil, trackCount: 3, restriction: nil, releaseKind: .album)
+    }
     static let profile = SpotifyAccount(id: "fixtureAccount", userID: "fixtureUser", name: "テストアカウント")
 
     private var connected: Bool
@@ -57,7 +61,7 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
         if query == "tag:new", ProcessInfo.processInfo.arguments.contains("-fixture-paginated-catalog") {
             switch offset {
             case 0: return CatalogPage(items: [], nextOffset: 10)
-            case 10: return CatalogPage(items: [Self.recent], nextOffset: 20)
+            case 10: return CatalogPage(items: Self.catalogFirstPage, nextOffset: 20)
             default: return CatalogPage(items: [Self.saved], nextOffset: nil)
             }
         }
@@ -162,10 +166,17 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
 struct FixtureMusicBrainz: MusicBrainzServing {
     func newReleases(offset: Int) async throws -> CatalogPage<ReleaseGroup> {
         let paginated = ProcessInfo.processInfo.arguments.contains("-fixture-paginated-catalog")
-        let album = paginated && offset > 0 ? FixtureSpotify.saved : FixtureSpotify.recent
-        return CatalogPage(items: [ReleaseGroup(id: album.id, title: album.title, artist: album.artist,
-                                                date: album.date, trackCount: album.trackCount)],
-                           nextOffset: paginated && offset == 0 ? 50 : nil)
+        let albums: [Album]
+        switch (paginated, offset) {
+        case (true, 0): albums = FixtureSpotify.catalogFirstPage
+        case (true, _): albums = [FixtureSpotify.saved]
+        default: albums = [FixtureSpotify.recent]
+        }
+        let groups = albums.map { album in
+            ReleaseGroup(id: album.id, title: album.title, artist: album.artist,
+                         date: album.date, trackCount: album.trackCount)
+        }
+        return CatalogPage(items: groups, nextOffset: paginated && offset == 0 ? 50 : nil)
     }
 
     func tracks(groupID: String) async throws -> ReleaseTracks? {
