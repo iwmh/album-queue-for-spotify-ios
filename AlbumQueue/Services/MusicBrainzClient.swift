@@ -15,7 +15,37 @@ actor MusicBrainzClient: MusicBrainzServing {
 
     func allowManualRetry() async { await rateLimit.allowManualRetry() }
 
-    func newReleases(offset: Int) async throws -> CatalogPage<ReleaseGroup> {
+    func searchReleases(_ search: ReleaseSearch, filter: ReleaseFilter, offset: Int) async throws -> CatalogPage<ReleaseGroup> {
+        let types = filter == .albums ? "primarytype:Album" : "(primarytype:Album OR primarytype:Single OR primarytype:EP)"
+        var terms = [types]
+        if search.isEmpty {
+            terms.append("firstreleasedate:\(recentDateRange())")
+        }
+        if !search.query.isEmpty {
+            let keyword = search.query.quotedSearchTerm
+            terms.append("(releasegroup:\(keyword) OR artist:\(keyword))")
+        }
+        if !search.genre.isEmpty {
+            terms.append("tag:\(search.genre.quotedSearchTerm)")
+        }
+        if filter == .albums {
+            terms.append("NOT secondarytype:Compilation")
+        }
+        let dto: GroupSearchDTO = try await get("release-group", [
+            .init(name: "query", value: terms.joined(separator: " AND ")),
+            .init(name: "limit", value: "50"), .init(name: "offset", value: String(offset))
+        ])
+        let next = offset + dto.groups.count
+        let trackCounts = try await catalogTrackCounts(releaseIDs: dto.groups.compactMap(\.preferredReleaseID))
+        let groups = dto.groups.map {
+            ReleaseGroup(id: $0.id, title: $0.title, artist: $0.credits.map { $0.name + ($0.joinphrase ?? "") }.joined(),
+                         date: $0.date, creditedArtists: $0.credits.map(\.name),
+                         trackCount: $0.preferredReleaseID.flatMap { trackCounts[$0] }, releaseKind: $0.releaseKind)
+        }
+        return CatalogPage(items: groups, nextOffset: next < dto.count && next > offset ? next : nil)
+    }
+
+    private func recentDateRange() -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
         let end = Date()
@@ -25,19 +55,7 @@ actor MusicBrainzClient: MusicBrainzServing {
         formatter.timeZone = calendar.timeZone
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
-        let range = "[\(formatter.string(from: start)) TO \(formatter.string(from: end))]"
-        let dto: GroupSearchDTO = try await get("release-group", [
-            .init(name: "query", value: "primarytype:Album AND firstreleasedate:\(range)"),
-            .init(name: "limit", value: "50"), .init(name: "offset", value: String(offset))
-        ])
-        let next = offset + dto.groups.count
-        let trackCounts = try await catalogTrackCounts(releaseIDs: dto.groups.compactMap(\.preferredReleaseID))
-        let groups = dto.groups.map {
-            ReleaseGroup(id: $0.id, title: $0.title, artist: $0.credits.map { $0.name + ($0.joinphrase ?? "") }.joined(),
-                         date: $0.date, creditedArtists: $0.credits.map(\.name),
-                         trackCount: $0.preferredReleaseID.flatMap { trackCounts[$0] })
-        }
-        return CatalogPage(items: groups, nextOffset: next < dto.count && next > offset ? next : nil)
+        return "[\(formatter.string(from: start)) TO \(formatter.string(from: end))]"
     }
 
     private func catalogTrackCounts(releaseIDs: [String]) async throws -> [String: Int] {
@@ -182,7 +200,7 @@ struct ReleaseMatcher: Sendable {
 
         // Use both fields, then keep title/artist matches to avoid treating unrelated search results as editions.
         let mainArtist = group.creditedArtists.first ?? group.artist
-        let query = "album:\(quoted(group.title)) artist:\(quoted(mainArtist))"
+        let query = "album:\(group.title.quotedSearchTerm) artist:\(mainArtist.quotedSearchTerm)"
         let normalizedTitle = normalize(group.title)
         let normalizedArtist = normalize(mainArtist)
         guard !normalizedTitle.isEmpty, !normalizedArtist.isEmpty else { return [] }
@@ -201,11 +219,6 @@ struct ReleaseMatcher: Sendable {
             offset = page.nextOffset
         }
         return results
-    }
-
-    private func quoted(_ text: String) -> String {
-        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
     private func normalize(_ text: String) -> String {
@@ -237,6 +250,13 @@ private struct GroupSearchDTO: Decodable {
         let date: String?
         let credits: [Credit]
         let releases: [Release]
+        let primaryType: String?
+        let secondaryTypes: [String]?
+
+        var releaseKind: MusicBrainzReleaseKind? {
+            if primaryType == "Album", secondaryTypes?.contains("Compilation") == true { return .compilation }
+            return primaryType.flatMap(MusicBrainzReleaseKind.init(rawValue:))
+        }
 
         var preferredReleaseID: String? {
             releases.filter { UUID(uuidString: $0.id) != nil }.min {
@@ -248,6 +268,7 @@ private struct GroupSearchDTO: Decodable {
         enum CodingKeys: String, CodingKey {
             case id, title, releases
             case date = "first-release-date", credits = "artist-credit"
+            case primaryType = "primary-type", secondaryTypes = "secondary-types"
         }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -256,6 +277,8 @@ private struct GroupSearchDTO: Decodable {
             date = try values.decodeIfPresent(String.self, forKey: .date)
             credits = try values.decodeIfPresent([Credit].self, forKey: .credits) ?? []
             releases = try values.decodeIfPresent([Release].self, forKey: .releases) ?? []
+            primaryType = try values.decodeIfPresent(String.self, forKey: .primaryType)
+            secondaryTypes = try values.decodeIfPresent([String].self, forKey: .secondaryTypes)
         }
     }
     let count: Int

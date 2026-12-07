@@ -2,6 +2,75 @@ import XCTest
 
 final class CatalogRetentionTests: XCTestCase {
     @MainActor
+    func testAlbumsOnlyContinuesPastConsecutivePagesOfSingles() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["ALBUMQUEUE_FIXTURE_SESSION"] = UUID().uuidString
+        app.launchArguments = ["-fixture", "-fixture-catalog-album-gaps", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launch()
+
+        let albumsOnly = app.buttons["アルバムのみ"]
+        XCTAssertTrue(albumsOnly.waitForExistence(timeout: 8))
+        albumsOnly.tap()
+        scrollDown(to: app.buttons["album-release12"], in: app)
+        app.swipeUp()
+        XCTAssertTrue(app.buttons["album-saveda"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["album-single60"].exists)
+    }
+
+    @MainActor
+    func testShowsReleaseTypesFiltersBothSourcesAndAddsFromSpotifyList() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["ALBUMQUEUE_FIXTURE_SESSION"] = UUID().uuidString
+        app.launchArguments = ["-fixture", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launch()
+
+        let album = app.buttons["album-saveda"]
+        let single = app.buttons["album-newb"]
+        XCTAssertTrue(single.waitForExistence(timeout: 8))
+        XCTAssertTrue(single.label.contains("シングル・EP"))
+        XCTAssertTrue(album.label.contains("アルバム"))
+
+        let albumsOnly = app.buttons["アルバムのみ"]
+        let all = app.buttons["シングル・EPを含む"]
+        albumsOnly.tap()
+        XCTAssertTrue(single.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(album.exists)
+        all.tap()
+
+        let add = app.buttons["add-album-newb"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirmation.staticTexts["「窓辺の音楽」を追加しました。"].exists)
+        confirmation.buttons["閉じる"].tap()
+        XCTAssertTrue(app.navigationBars["新譜"].exists)
+        app.tabBars.buttons["次に聴く"].tap()
+        XCTAssertTrue(app.buttons["album-actions-newb"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["新譜"].tap()
+
+        searchForJazz(in: app)
+        XCTAssertTrue(album.waitForExistence(timeout: 8))
+        XCTAssertTrue(single.waitForNonExistence(timeout: 5))
+
+        app.buttons["MusicBrainz"].tap()
+        let musicBrainzSingle = app.buttons["release-group-newb"]
+        let musicBrainzAlbum = app.buttons["release-group-saveda"]
+        XCTAssertTrue(musicBrainzSingle.waitForExistence(timeout: 8))
+        XCTAssertTrue(musicBrainzSingle.label.contains("シングル"))
+        albumsOnly.tap()
+        XCTAssertTrue(musicBrainzAlbum.waitForExistence(timeout: 8))
+        XCTAssertTrue(musicBrainzSingle.waitForNonExistence(timeout: 5))
+        all.tap()
+        XCTAssertTrue(musicBrainzSingle.waitForExistence(timeout: 8))
+        searchForJazz(in: app)
+        XCTAssertTrue(musicBrainzAlbum.waitForExistence(timeout: 8))
+        XCTAssertTrue(musicBrainzSingle.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
     func testKeepsSourceSwitcherVisibleAndRetainsLoadedPages() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -70,5 +139,15 @@ final class CatalogRetentionTests: XCTestCase {
     private func scrollUp(to element: XCUIElement, in app: XCUIApplication) {
         for _ in 0..<6 where !element.isHittable { app.swipeDown() }
         XCTAssertTrue(element.isHittable)
+    }
+
+    @MainActor
+    private func searchForJazz(in app: XCUIApplication) {
+        app.buttons["作品を検索"].tap()
+        let genre = app.textFields["catalog-genre"]
+        XCTAssertTrue(genre.waitForExistence(timeout: 5))
+        genre.tap()
+        genre.typeText("jazz")
+        app.buttons["検索"].tap()
     }
 }

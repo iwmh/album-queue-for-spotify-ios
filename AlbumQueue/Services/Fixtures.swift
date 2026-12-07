@@ -57,7 +57,17 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
         return Self.profile
     }
 
-    func search(_ query: String, offset: Int) -> CatalogPage<Album> {
+    func search(_ query: String, offset: Int, genre: String) -> CatalogPage<Album> {
+        if query == "tag:new", ProcessInfo.processInfo.arguments.contains("-fixture-catalog-album-gaps") {
+            switch offset {
+            case 0: return CatalogPage(items: Self.catalogFirstPage, nextOffset: 10)
+            case 10..<70:
+                let single = Album(id: "single\(offset)", title: "シングル \(offset)", artist: Self.recent.artist,
+                                   date: Self.recent.date, artwork: nil, trackCount: 1, restriction: nil, releaseKind: .single)
+                return CatalogPage(items: [single], nextOffset: offset + 10)
+            default: return CatalogPage(items: [Self.saved], nextOffset: nil)
+            }
+        }
         if query == "tag:new", ProcessInfo.processInfo.arguments.contains("-fixture-paginated-catalog") {
             switch offset {
             case 0: return CatalogPage(items: [], nextOffset: 10)
@@ -65,10 +75,17 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
             default: return CatalogPage(items: [Self.saved], nextOffset: nil)
             }
         }
-        let items = [Self.recent, Self.saved].filter {
-            query == "tag:new" || $0.title.contains(query) || $0.artist.contains(query)
-        }
+        let search = ReleaseSearch(query: query == "tag:new" ? "" : query, genre: genre)
+        let items = Self.catalogMatches(search)
         return CatalogPage(items: offset == 0 ? items : [], nextOffset: nil)
+    }
+
+    static func catalogMatches(_ search: ReleaseSearch) -> [Album] {
+        let genres = [saved.id: "jazz", recent.id: "indie pop"]
+        return [recent, saved].filter { album in
+            (search.query.isEmpty || album.title.contains(search.query) || album.artist.contains(search.query)) &&
+                (search.genre.isEmpty || genres[album.id] == search.genre.lowercased())
+        }
     }
 
     func savedAlbums() -> [Album] { [Self.saved] }
@@ -164,17 +181,18 @@ actor FixtureSpotify: SpotifyServing, SpotifySigningIn, SpotifyPlaybackServing {
 }
 
 struct FixtureMusicBrainz: MusicBrainzServing {
-    func newReleases(offset: Int) async throws -> CatalogPage<ReleaseGroup> {
-        let paginated = ProcessInfo.processInfo.arguments.contains("-fixture-paginated-catalog")
+    func searchReleases(_ search: ReleaseSearch, filter: ReleaseFilter, offset: Int) async throws -> CatalogPage<ReleaseGroup> {
+        let paginated = search.isEmpty && ProcessInfo.processInfo.arguments.contains("-fixture-paginated-catalog")
         let albums: [Album]
         switch (paginated, offset) {
         case (true, 0): albums = FixtureSpotify.catalogFirstPage
         case (true, _): albums = [FixtureSpotify.saved]
-        default: albums = [FixtureSpotify.recent]
+        default: albums = FixtureSpotify.catalogMatches(search)
         }
-        let groups = albums.map { album in
+        let groups = albums.filter { filter == .all || $0.releaseKind == .album }.map { album in
             ReleaseGroup(id: album.id, title: album.title, artist: album.artist,
-                         date: album.date, trackCount: album.trackCount)
+                         date: album.date, trackCount: album.trackCount,
+                         releaseKind: album.releaseKind == .album ? .album : .single)
         }
         return CatalogPage(items: groups, nextOffset: paginated && offset == 0 ? 50 : nil)
     }

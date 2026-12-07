@@ -481,7 +481,7 @@ actor QueueFixture: SpotifyServing {
     }
 
     func account() -> SpotifyAccount { Self.account }
-    func search(_ query: String, offset: Int) -> CatalogPage<Album> {
+    func search(_ query: String, offset: Int, genre: String) -> CatalogPage<Album> {
         CatalogPage(items: offset == 0 ? Self.editions : [], nextOffset: nil)
     }
     func savedAlbums() -> [Album] { [Self.a] }

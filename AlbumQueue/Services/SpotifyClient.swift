@@ -27,21 +27,33 @@ struct SpotifyClient: SpotifyServing, SpotifyPlaybackServing {
         return SpotifyAccount(id: dto.account_id ?? dto.id, userID: dto.id, name: dto.display_name ?? dto.id)
     }
 
-    func search(_ query: String, offset: Int) async throws -> CatalogPage<Album> {
+    func search(_ query: String, offset: Int, genre: String) async throws -> CatalogPage<Album> {
+        let type = genre.isEmpty ? "album" : "track"
+        let terms = genre.isEmpty ? query : [query, "genre:\(genre.quotedSearchTerm)"]
+            .filter { !$0.isEmpty }.joined(separator: " ")
         let endpoint = url("search", [
-            .init(name: "type", value: "album"), .init(name: "q", value: query),
+            .init(name: "type", value: type), .init(name: "q", value: terms),
             .init(name: "limit", value: "10"), .init(name: "offset", value: String(offset))
         ])
         let dto: SearchDTO = try await get(endpoint)
-        let next = try dto.albums.next.map {
-            let next = try validatedPageURL($0, for: endpoint)
-            guard let offset = URLComponents(url: next, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "offset" })?.value.flatMap(Int.init),
-                offset > dto.albums.offset else { throw AppError.invalidResponse }
-            return offset
+        let page: PageDTO<AlbumDTO?>
+        if type == "track" {
+            guard let tracks = dto.tracks else { throw AppError.invalidResponse }
+            page = PageDTO(items: tracks.items.map { $0?.album }, next: tracks.next, offset: tracks.offset)
+        } else {
+            guard let albums = dto.albums else { throw AppError.invalidResponse }
+            page = albums
         }
-        return CatalogPage(items: dto.albums.items.compactMap { entry in
-            guard let entry, query != "tag:new" || entry.album_type == "album" else { return nil }
+        let next = try page.next.map {
+            let next = try validatedPageURL($0, for: endpoint)
+            guard let nextOffset = URLComponents(url: next, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "offset" })?.value.flatMap(Int.init),
+                  nextOffset > max(offset, page.offset) else { throw AppError.invalidResponse }
+            return nextOffset
+        }
+        var ids = Set<String>()
+        return CatalogPage(items: page.items.compactMap { entry in
+            guard let entry, !entry.id.isEmpty, ids.insert(entry.id).inserted else { return nil }
             return entry.album
         }, nextOffset: next.flatMap { $0 <= 1000 ? $0 : nil })
     }
@@ -256,7 +268,11 @@ private struct PageDTO<Item: Decodable>: Decodable {
     let offset: Int
 }
 
-private struct SearchDTO: Decodable { let albums: PageDTO<AlbumDTO?> }
+private struct SearchDTO: Decodable {
+    struct Track: Decodable { let album: AlbumDTO? }
+    let albums: PageDTO<AlbumDTO?>?
+    let tracks: PageDTO<Track?>?
+}
 private struct SavedAlbumDTO: Decodable { let album: AlbumDTO }
 private struct ProfileDTO: Decodable {
     let id: String

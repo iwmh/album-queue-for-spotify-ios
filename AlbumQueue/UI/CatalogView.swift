@@ -12,11 +12,21 @@ struct CatalogView: View {
         let offset: Int
     }
 
+    private enum AddTarget: Equatable {
+        case spotify(String), musicBrainz(String)
+    }
+
+    private enum SearchField: Hashable {
+        case query, genre
+    }
+
     let state: AppState
     let initialSource: ReleaseCatalog.Source
-    @State private var matchingReleaseID: String?
+    @AppStorage("catalogReleaseFilter") private var releaseFilter = ReleaseFilter.all
+    @State private var adding: AddTarget?
     @State private var editionChoice: EditionChoice?
     @State private var selectedEdition: (album: Album, accountID: String)?
+    @FocusState private var searchField: SearchField?
 
     private var source: ReleaseCatalog.Source {
         state.catalog.source ?? initialSource
@@ -24,17 +34,35 @@ struct CatalogView: View {
 
     private var key: ReleaseCatalog.Request {
         ReleaseCatalog.Request(source: source,
-                               query: source == .spotify && state.catalog.showsSpotifySearch ? state.catalog.submitted : "",
-                               accountID: source == .spotify ? state.account?.id : nil)
+                               search: state.catalog.searches[source]?.submitted ?? ReleaseSearch(),
+                               accountID: source == .spotify ? state.account?.id : nil,
+                               musicBrainzFilter: source == .musicBrainz ? releaseFilter : .all)
+    }
+
+    private var canAdd: Bool {
+        adding == nil && state.checkedSavedSession && !state.accountBusy && !state.queueBusy &&
+            !state.playbackStarting && state.queueStatus?.pending != true
     }
 
     var body: some View {
-        @Bindable var catalog = state.catalog
+        let catalog = state.catalog
         let request = key
         let listing = catalog.listing(for: request)
+        let searchForm = Binding(get: { catalog.searches[request.source] ?? ReleaseCatalog.SearchForm() },
+                                 set: { catalog.searches[request.source] = $0 })
+        let maySearch = source == .musicBrainz || state.account != nil
+        let albums = releaseFilter == .albums ? listing.albums.filter { $0.releaseKind == .album } : listing.albums
         VStack(spacing: 0) {
-            Picker("情報源", selection: Binding(get: { source }, set: { catalog.source = $0 })) {
-                ForEach(ReleaseCatalog.Source.allCases) { source in Text(source.rawValue).tag(source) }
+            VStack(spacing: 8) {
+                Picker("情報源", selection: Binding(get: { source }, set: { catalog.source = $0 })) {
+                    ForEach(ReleaseCatalog.Source.allCases) { source in Text(source.rawValue).tag(source) }
+                }
+                if maySearch {
+                    Picker("表示する作品", selection: $releaseFilter) {
+                        ForEach(ReleaseFilter.allCases) { Text($0.label).tag($0) }
+                    }
+                    .accessibilityIdentifier("catalog-release-filter")
+                }
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 20)
@@ -42,38 +70,16 @@ struct CatalogView: View {
             .background(.bar)
 
             List {
-                if source == .spotify, state.account != nil, catalog.showsSpotifySearch {
-                    Section {
-                        TextField("作品名・アーティスト名", text: $catalog.query)
-                            .submitLabel(.search)
-                            .onSubmit { submit() }
-                        HStack {
-                            Button("検索") { submit() }
-                                .disabled(catalog.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            Spacer()
-                            Button("新譜に戻る") {
-                                catalog.query = ""
-                                catalog.submitted = ""
-                                catalog.showsSpotifySearch = false
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                    }
+                if maySearch, searchForm.wrappedValue.isPresented {
+                    searchControls(searchForm, source: request.source)
                 }
 
                 if source == .spotify, state.account == nil {
                     SpotifySignInRow(state: state)
                 } else {
-                    Section(request.query.isEmpty ? "直近2週間" : "検索結果") {
+                    Section(request.search.isEmpty ? "直近2週間" : "検索結果") {
                         if source == .spotify {
-                            ForEach(listing.albums) { album in
-                                NavigationLink {
-                                    SpotifyAlbumDetail(album: album, state: state)
-                                } label: {
-                                    SpotifyAlbumRow(album: album)
-                                }
-                                .accessibilityIdentifier("album-\(album.id)")
-                            }
+                            ForEach(albums) { spotifyRow($0) }
                         } else {
                             ForEach(listing.groups) { group in
                                 releaseRow(group)
@@ -87,7 +93,7 @@ struct CatalogView: View {
                             nextPageRow(NextPage(request: request, offset: offset), isLoading: listing.isLoading)
                         } else if listing.isLoading || !listing.hasLoaded {
                             ProgressView("読み込み中")
-                        } else if listing.albums.isEmpty && listing.groups.isEmpty {
+                        } else if albums.isEmpty && listing.groups.isEmpty {
                             Text("作品が見つかりませんでした。").foregroundStyle(.secondary)
                         }
                     }
@@ -97,8 +103,8 @@ struct CatalogView: View {
         .navigationTitle("新譜")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if source == .spotify, state.account != nil, !catalog.showsSpotifySearch {
-                    Button("作品を検索", systemImage: "magnifyingglass") { catalog.showsSpotifySearch = true }
+                if maySearch, !searchForm.wrappedValue.isPresented {
+                    Button("作品を検索", systemImage: "magnifyingglass") { searchForm.isPresented.wrappedValue = true }
                         .labelStyle(.iconOnly)
                 }
                 RefreshButton { Task { await load(request, mode: .refresh, manual: true) } }
@@ -131,7 +137,40 @@ struct CatalogView: View {
             if catalog.source == nil { catalog.source = initialSource }
             await load(request)
         }
+        .onChange(of: source) { searchField = nil }
         .refreshable { await load(request, mode: .refresh, manual: true) }
+    }
+
+    private func searchControls(_ form: Binding<ReleaseCatalog.SearchForm>, source: ReleaseCatalog.Source) -> some View {
+        Section {
+            TextField("作品名・アーティスト名", text: form.draft.query)
+                .focused($searchField, equals: .query)
+                .submitLabel(.search)
+                .onSubmit { submit(form, source: source) }
+            TextField("ジャンル（jazz など）", text: form.draft.genre)
+                .accessibilityIdentifier("catalog-genre")
+                .focused($searchField, equals: .genre)
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .onSubmit { submit(form, source: source) }
+            HStack {
+                Button("検索") { submit(form, source: source) }
+                    .disabled(form.wrappedValue.draft.trimmed.isEmpty)
+                Spacer()
+                Button("新譜に戻る") {
+                    searchField = nil
+                    form.wrappedValue = ReleaseCatalog.SearchForm()
+                }
+            }
+            .buttonStyle(.borderless)
+        } footer: {
+            if !form.wrappedValue.draft.trimmed.genre.isEmpty {
+                switch source {
+                case .spotify: Text("ジャンルに一致する曲から収録作品を表示します。")
+                case .musicBrainz: Text("作品に登録されているジャンルタグで検索します。")
+                }
+            }
+        }
     }
 
     private func nextPageRow(_ page: NextPage, isLoading: Bool) -> some View {
@@ -161,8 +200,9 @@ struct CatalogView: View {
                         Text(group.title).font(.headline)
                         Text(group.artist).font(.subheadline).foregroundStyle(.secondary)
                         let date = group.date.flatMap { $0.isEmpty ? nil : $0 } ?? "発売日不明"
-                        let count = group.trackCount.map { " · \($0)曲" } ?? ""
-                        Text(date + count).font(.caption).foregroundStyle(.secondary)
+                        let count = group.trackCount.map { ["\($0)曲"] } ?? []
+                        Text(([group.releaseKind?.label ?? "種別不明", date] + count).joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -170,33 +210,55 @@ struct CatalogView: View {
                 .accessibilityElement(children: .combine)
             }
             .accessibilityIdentifier("release-group-\(group.id)")
-            if matchingReleaseID == group.id {
-                ProgressView().accessibilityLabel("Spotifyで照合中")
-                    .frame(width: 44, height: 44)
-            } else {
-                Button {
-                    Task { await addRelease(group) }
-                } label: {
-                    Image(systemName: "plus.circle")
-                        .font(.title2)
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("「次に聴く」に追加")
-                .accessibilityHint(group.title)
-                .accessibilityIdentifier("add-release-\(group.id)")
-                .disabled(matchingReleaseID != nil || state.accountBusy || !state.checkedSavedSession ||
-                          state.queueBusy || state.playbackStarting || state.queueStatus?.pending == true)
+            addButton(for: .musicBrainz(group.id), title: group.title, identifier: "add-release-\(group.id)") {
+                await addRelease(group)
             }
         }
     }
 
+    private func spotifyRow(_ album: Album) -> some View {
+        HStack(spacing: 8) {
+            NavigationLink {
+                SpotifyAlbumDetail(album: album, state: state)
+            } label: {
+                SpotifyAlbumRow(album: album, showsReleaseKind: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityIdentifier("album-\(album.id)")
+            addButton(for: .spotify(album.id), title: album.title, identifier: "add-album-\(album.id)") {
+                await state.add(album)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func addButton(for target: AddTarget, title: String, identifier: String,
+                           action: @escaping @MainActor () async -> Void) -> some View {
+        if adding == target {
+            ProgressView().accessibilityLabel("追加中").frame(width: 44, height: 44)
+        } else {
+            Button {
+                Task {
+                    guard canAdd else { return }
+                    adding = target
+                    defer { adding = nil }
+                    await action()
+                }
+            } label: {
+                Image(systemName: "plus.circle")
+                    .font(.title2)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("「次に聴く」に追加")
+            .accessibilityHint(title)
+            .accessibilityIdentifier(identifier)
+            .disabled(!canAdd)
+        }
+    }
+
     private func addRelease(_ group: ReleaseGroup) async {
-        guard matchingReleaseID == nil, !state.accountBusy, !state.queueBusy,
-              !state.playbackStarting, state.queueStatus?.pending != true else { return }
-        matchingReleaseID = group.id
-        defer { matchingReleaseID = nil }
         if state.account == nil { await state.signIn() }
         guard let accountID = state.account?.id else { return }
 
@@ -228,22 +290,24 @@ struct CatalogView: View {
         }
     }
 
-    private func submit() {
-        let trimmed = state.catalog.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            state.catalog.submitted = ""
-            return
-        }
-        if trimmed == state.catalog.submitted {
-            Task { await load(key, mode: .refresh, manual: true) }
+    private func submit(_ form: Binding<ReleaseCatalog.SearchForm>, source: ReleaseCatalog.Source) {
+        searchField = nil
+        let search = form.wrappedValue.draft.trimmed
+        if search == form.wrappedValue.submitted, !search.isEmpty {
+            let request = key
+            guard request.source == source else { return }
+            Task { await load(request, mode: .refresh, manual: true) }
         } else {
-            state.catalog.submitted = trimmed
+            form.submitted.wrappedValue = search
         }
     }
 
     private func load(_ request: ReleaseCatalog.Request, mode: ReleaseCatalog.Load = .initial, manual: Bool = false) async {
+        let filter = releaseFilter
         do {
-            try await state.catalog.load(request, mode: mode, manual: manual)
+            try await state.catalog.load(request, mode: mode, manual: manual, spotifyFilter: filter) {
+                state.tab == .new && key == request && releaseFilter == filter
+            }
         } catch where !Task.isCancelled && key == request {
             state.show(error)
         } catch {}

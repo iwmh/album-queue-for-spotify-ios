@@ -217,6 +217,7 @@ struct SpotifyAlbumRow: View {
     let album: Album
     var showsCount = false
     var showsAttribution = true
+    var showsReleaseKind = false
 
     var body: some View {
         HStack(spacing: 14) {
@@ -224,7 +225,7 @@ struct SpotifyAlbumRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(album.title).font(.headline)
                 Text(album.artist).font(.subheadline).foregroundStyle(.secondary)
-                Text(([album.date ?? "発売日不明"] + count).joined(separator: " · "))
+                Text(metadata.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if showsAttribution { SpotifyAttribution() }
@@ -234,9 +235,14 @@ struct SpotifyAlbumRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var count: [String] {
-        if showsCount, let trackCount = album.trackCount { return ["\(trackCount)曲"] }
-        return []
+    private var metadata: [String] {
+        var values = [album.date ?? "発売日不明"]
+        if showsReleaseKind {
+            let kind = album.releaseKind
+            values.insert(kind == .album ? "アルバム" : kind?.label ?? "種別不明", at: 0)
+        }
+        if showsCount, let trackCount = album.trackCount { values.append("\(trackCount)曲") }
+        return values
     }
 }
 

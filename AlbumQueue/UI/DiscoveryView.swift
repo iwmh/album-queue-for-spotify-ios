@@ -9,10 +9,6 @@ struct DiscoveryView: View {
     @State private var operation: Operation?
     @AppStorage("discoveryReleaseFilter") private var releaseFilter = ReleaseFilter.all
 
-    private enum ReleaseFilter: String {
-        case all, albums
-    }
-
     private enum Operation {
         case adding, refreshing, confirming
 
@@ -69,8 +65,7 @@ struct DiscoveryView: View {
                     }
                     if let playlist {
                         Picker("表示する作品", selection: $releaseFilter) {
-                            Text("シングル・EPを含む").tag(ReleaseFilter.all)
-                            Text("アルバムのみ").tag(ReleaseFilter.albums)
+                            ForEach(ReleaseFilter.allCases) { Text($0.label).tag($0) }
                         }
                         .pickerStyle(.segmented)
                         .accessibilityIdentifier("discovery-release-filter")

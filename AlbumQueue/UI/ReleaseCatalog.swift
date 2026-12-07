@@ -12,8 +12,15 @@ final class ReleaseCatalog {
 
     struct Request: Hashable {
         let source: Source
-        let query: String
+        let search: ReleaseSearch
         let accountID: String?
+        var musicBrainzFilter = ReleaseFilter.all
+    }
+
+    struct SearchForm {
+        var isPresented = false
+        var draft = ReleaseSearch()
+        var submitted = ReleaseSearch()
     }
 
     enum Load {
@@ -31,9 +38,7 @@ final class ReleaseCatalog {
     }
 
     var source: Source?
-    var showsSpotifySearch = false
-    var query = ""
-    var submitted = ""
+    var searches: [Source: SearchForm] = [:]
 
     private let spotify: any SpotifyServing
     private let musicBrainz: any MusicBrainzServing
@@ -50,7 +55,8 @@ final class ReleaseCatalog {
         listings[request] ?? Listing()
     }
 
-    func load(_ request: Request, mode: Load = .initial, manual: Bool = false) async throws {
+    func load(_ request: Request, mode: Load = .initial, manual: Bool = false, spotifyFilter: ReleaseFilter = .all,
+              shouldContinue: @escaping @MainActor () -> Bool = { true }) async throws {
         guard request.source == .musicBrainz || request.accountID != nil else { return }
         touch(request)
         if let task = activeLoads[request] { return try await task.value }
@@ -75,26 +81,35 @@ final class ReleaseCatalog {
                 activeLoads[request] = nil
                 trimListings()
             }
+            var updated = mode == .nextPage ? listing(for: request) : Listing()
             do {
-                var updated = mode == .nextPage ? listing(for: request) : Listing()
                 switch request.source {
                 case .spotify:
                     if manual { await spotify.allowManualRetry() }
-                    let browsing = request.query.isEmpty
+                    let browsing = request.search.isEmpty
+                    let query = browsing ? "tag:new" : request.search.query
                     var ids = Set(updated.albums.map(\.id))
                     var pageOffset = offset
-                    // A page of Spotify new releases can contain only singles after server-side pagination.
-                    for _ in 0..<(browsing ? 3 : 1) {
-                        let page = try await spotify.search(browsing ? "tag:new" : request.query, offset: pageOffset)
+                    var remainingPages = browsing ? 3 : 1
+                    while true {
+                        let page = try await spotify.search(query, offset: pageOffset, genre: request.search.genre)
                         let albums = page.items.filter { ids.insert($0.id).inserted }
                         updated.albums += albums
                         updated.nextOffset = page.nextOffset
-                        guard albums.isEmpty, let nextOffset = page.nextOffset else { break }
+                        guard let nextOffset = page.nextOffset, shouldContinue() else { break }
+                        if spotifyFilter == .albums {
+                            // Rows hidden by the filter cannot trigger another scroll event.
+                            guard !albums.contains(where: { $0.releaseKind == .album }) else { break }
+                        } else {
+                            remainingPages -= 1
+                            guard albums.isEmpty, remainingPages > 0 else { break }
+                        }
                         pageOffset = nextOffset
                     }
                 case .musicBrainz:
                     if manual { await musicBrainz.allowManualRetry() }
-                    let page = try await musicBrainz.newReleases(offset: offset)
+                    let page = try await musicBrainz.searchReleases(request.search, filter: request.musicBrainzFilter,
+                                                                  offset: offset)
                     var ids = Set(updated.groups.map(\.id))
                     updated.groups += page.items.filter { ids.insert($0.id).inserted }
                     updated.nextOffset = page.nextOffset
@@ -104,6 +119,7 @@ final class ReleaseCatalog {
             } catch AppError.signInRequired {
                 throw AppError.signInRequired
             } catch {
+                if mode == .nextPage { listings[request] = updated }
                 listings[request]?.error = error.localizedDescription
                 listings[request]?.failedLoad = mode
             }

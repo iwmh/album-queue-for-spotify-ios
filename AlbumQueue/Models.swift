@@ -25,6 +25,47 @@ enum SpotifyReleaseKind: String, Codable, Sendable {
     }
 }
 
+enum ReleaseFilter: String, CaseIterable, Identifiable, Sendable {
+    case all, albums
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .all: "シングル・EPを含む"
+        case .albums: "アルバムのみ"
+        }
+    }
+}
+
+enum MusicBrainzReleaseKind: String, Sendable {
+    case album = "Album"
+    case single = "Single"
+    case ep = "EP"
+    case compilation = "Compilation"
+
+    var label: String {
+        switch self {
+        case .album: "アルバム"
+        case .single: "シングル"
+        case .ep: "EP"
+        case .compilation: "コンピレーション"
+        }
+    }
+}
+
+struct ReleaseSearch: Hashable, Sendable {
+    var query = ""
+    var genre = ""
+
+    var isEmpty: Bool { query.isEmpty && genre.isEmpty }
+
+    var trimmed: Self {
+        Self(query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+             genre: genre.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
 struct Track: Hashable, Sendable {
     let uri: String?
     let name: String
@@ -77,6 +118,7 @@ struct ReleaseGroup: Hashable, Identifiable, Sendable {
     let date: String?
     var creditedArtists: [String] = []
     var trackCount: Int?
+    var releaseKind: MusicBrainzReleaseKind?
     var sourceURL: URL { URL(string: "https://musicbrainz.org/release-group")!.appendingPathComponent(id) }
 
     var artwork: URL? {
@@ -262,7 +304,7 @@ enum AppError: LocalizedError, Sendable {
 
 protocol SpotifyServing: Sendable {
     func account() async throws -> SpotifyAccount
-    func search(_ query: String, offset: Int) async throws -> CatalogPage<Album>
+    func search(_ query: String, offset: Int, genre: String) async throws -> CatalogPage<Album>
     func savedAlbums() async throws -> [Album]
     func album(id: String) async throws -> Album
     func tracks(albumID: String) async throws -> [Track]
@@ -275,13 +317,19 @@ protocol SpotifyServing: Sendable {
     func allowManualRetry() async
 }
 
+extension SpotifyServing {
+    func search(_ query: String, offset: Int) async throws -> CatalogPage<Album> {
+        try await search(query, offset: offset, genre: "")
+    }
+}
+
 protocol SpotifyPlaybackServing: Sendable {
     func play(trackURIs: [String]) async throws
     func playback() async throws -> SpotifyPlayback?
 }
 
 protocol MusicBrainzServing: Sendable {
-    func newReleases(offset: Int) async throws -> CatalogPage<ReleaseGroup>
+    func searchReleases(_ search: ReleaseSearch, filter: ReleaseFilter, offset: Int) async throws -> CatalogPage<ReleaseGroup>
     func tracks(groupID: String) async throws -> ReleaseTracks?
     func spotifyIDs(groupID: String) async throws -> [String]
     func allowManualRetry() async
@@ -293,6 +341,11 @@ protocol SpotifySigningIn: Sendable {
 }
 
 extension String {
+    var quotedSearchTerm: String {
+        "\"" + replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
     var isSpotifyID: Bool {
         !isEmpty && utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
     }

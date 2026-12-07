@@ -7,7 +7,7 @@ struct ClientTests {
         let transport = ScriptedHTTP([
             .init("GET", "/v1/search", offset: "0", query: ["q": "tag:new", "type": "album"], body: """
                 {"albums":{"offset":0,"next":"https://api.spotify.com/v1/search?offset=10",
-                           "items":[{"id":"single","name":"シングル","album_type":"single"}]}}
+                           "items":[null]}}
                 """),
             .init("GET", "/v1/search", offset: "10", body: """
                 {"albums":{"offset":10,"next":"https://api.spotify.com/v1/search?offset=20",
@@ -21,7 +21,7 @@ struct ClientTests {
         ])
         let catalog = ReleaseCatalog(spotify: SpotifyClient(transport: transport, access: AccessFixture()),
                                      musicBrainz: Relations(ids: []))
-        let request = ReleaseCatalog.Request(source: .spotify, query: "", accountID: "account")
+        let request = ReleaseCatalog.Request(source: .spotify, search: ReleaseSearch(), accountID: "account")
         try await catalog.load(request)
         #expect(catalog.listing(for: request).albums.map(\.id) == ["a"])
         #expect(catalog.listing(for: request).nextOffset == 20)
@@ -35,6 +35,38 @@ struct ClientTests {
         #expect(catalog.listing(for: request).albums.map(\.id) == ["a", "b"])
         #expect(catalog.listing(for: request).error == nil)
         #expect(catalog.listing(for: request).nextOffset == nil)
+        #expect(await transport.requests.count == 4)
+    }
+
+    @Test @MainActor func catalogRetriesFromTheFailedOffsetAfterSkippingSingles() async throws {
+        let transport = ScriptedHTTP([
+            .init("GET", "/v1/search", offset: "0", body: """
+                {"albums":{"offset":0,"next":"https://api.spotify.com/v1/search?offset=10",
+                           "items":[{"id":"a","name":"青","album_type":"album"}]}}
+                """),
+            .init("GET", "/v1/search", offset: "10", body: """
+                {"albums":{"offset":10,"next":"https://api.spotify.com/v1/search?offset=20",
+                           "items":[{"id":"single","name":"シングル","album_type":"single"}]}}
+                """),
+            .init("GET", "/v1/search", offset: "20", status: 500, body: "{}"),
+            .init("GET", "/v1/search", offset: "20", body: """
+                {"albums":{"offset":20,"next":"https://api.spotify.com/v1/search?offset=30",
+                           "items":[{"id":"b","name":"白","album_type":"album"}]}}
+                """)
+        ])
+        let catalog = ReleaseCatalog(spotify: SpotifyClient(transport: transport, access: AccessFixture()),
+                                     musicBrainz: Relations(ids: []))
+        let request = ReleaseCatalog.Request(source: .spotify, search: ReleaseSearch(), accountID: "account")
+        try await catalog.load(request)
+        try await catalog.load(request, mode: .nextPage, spotifyFilter: .albums)
+        #expect(catalog.listing(for: request).albums.map(\.id) == ["a", "single"])
+        #expect(catalog.listing(for: request).nextOffset == 20)
+        #expect(catalog.listing(for: request).failedLoad == .nextPage)
+
+        try await catalog.load(request, mode: .nextPage, manual: true, spotifyFilter: .albums)
+        #expect(catalog.listing(for: request).albums.map(\.id) == ["a", "single", "b"])
+        #expect(catalog.listing(for: request).nextOffset == 30)
+        #expect(catalog.listing(for: request).error == nil)
         #expect(await transport.requests.count == 4)
     }
 
@@ -84,7 +116,7 @@ struct ClientTests {
         #expect(await transport.remaining == 0)
     }
 
-    @Test func searchUsesDevelopmentModeLimitsAndOnlyFullAlbumsForTagNew() async throws {
+    @Test func searchUsesDevelopmentModeLimitsAndKeepsSinglesForTagNew() async throws {
         let transport = ScriptedHTTP([
             .init("GET", "/v1/search", offset: "0", query: ["type": "album", "limit": "10", "q": "tag:new"], body: """
                 {"albums":{"offset":0,"next":"https://api.spotify.com/v1/search?offset=10","items":[
@@ -97,11 +129,28 @@ struct ClientTests {
         ])
         let api = SpotifyClient(transport: transport, access: AccessFixture())
         let first = try await api.search("tag:new", offset: 0)
-        #expect(first.items.map(\.id) == ["a"])
+        #expect(first.items.map(\.id) == ["a", "b"])
+        #expect(first.items.map(\.releaseKind) == [.album, .single])
         #expect(first.nextOffset == 10)
         let last = try await api.search("青 + 楽団", offset: 1000)
         #expect(last.items.map(\.id) == ["b"])
         #expect(last.nextOffset == nil)
+    }
+
+    @Test func spotifyGenreSearchReturnsUniqueReleasesFromTracks() async throws {
+        let transport = ScriptedHTTP([
+            .init("GET", "/v1/search", offset: "0", query: ["type": "track", "q": "genre:\"acid jazz\""], body: """
+                {"tracks":{"offset":0,"next":"https://api.spotify.com/v1/search?offset=10","items":[
+                  null,{"album":null},{"album":{"id":"a","name":"青","album_type":"album"}},
+                  {"album":{"id":"a","name":"青","album_type":"album"}},
+                  {"album":{"id":"b","name":"白","album_type":"single"}}]}}
+                """)
+        ])
+        let api = SpotifyClient(transport: transport, access: AccessFixture())
+        let page = try await api.search("", offset: 0, genre: "acid jazz")
+        #expect(page.items.map(\.id) == ["a", "b"])
+        #expect(page.nextOffset == 10)
+        #expect(await transport.remaining == 0)
     }
 
     @Test func writeShapesAnd401RetryUseOnlyDedicatedPlaylist() async throws {
@@ -296,7 +345,7 @@ struct ClientTests {
         ])
         let agent = "AlbumQueue/1.0 (test@example.org)"
         let api = MusicBrainzClient(transport: transport, agent: agent)
-        let first = try await api.newReleases(offset: 0)
+        let first = try await api.searchReleases(ReleaseSearch(), filter: .albums, offset: 0)
         #expect(first.items.first?.artist == "A & B")
         #expect(first.items.first?.date == "2026-11-29")
         #expect(first.items.first?.artwork?.absoluteString == "https://coverartarchive.org/release-group/\(id)/front-250")
@@ -310,6 +359,25 @@ struct ClientTests {
         let search = URLComponents(url: try #require(requests.first?.url), resolvingAgainstBaseURL: false)
         let query = search?.queryItems?.first(where: { $0.name == "query" })?.value
         #expect(query?.contains("primarytype:Album AND firstreleasedate:[") == true)
+    }
+
+    @Test func musicBrainzSearchCombinesGenreAndKeywordAndReadsReleaseTypes() async throws {
+        let transport = ScriptedHTTP([
+            .init("GET", "/ws/2/release-group", offset: "0", query: ["query":
+                "(primarytype:Album OR primarytype:Single OR primarytype:EP) AND (releasegroup:\"青 + 白\" OR artist:\"青 + 白\") AND tag:\"jazz\""
+            ], body: """
+                {"count":4,"release-groups":[
+                    {"id":"a","title":"青","primary-type":"Album"},
+                    {"id":"b","title":"白","primary-type":"EP"},
+                    {"id":"c","title":"赤","primary-type":"Single"},
+                    {"id":"d","title":"橙","primary-type":"Album","secondary-types":["Compilation"]}]}
+                """)
+        ])
+        let api = MusicBrainzClient(transport: transport, agent: "AlbumQueue/1.0 (test@example.org)")
+        let page = try await api.searchReleases(ReleaseSearch(query: "青 + 白", genre: "jazz"), filter: .all, offset: 0)
+        #expect(page.items.map(\.releaseKind) == [.album, .ep, .single, .compilation])
+        #expect(page.nextOffset == nil)
+        #expect(await transport.remaining == 0)
     }
 
     @Test func musicBrainzMatchesDirectMultipleAndMissingEditions() async throws {
@@ -332,7 +400,9 @@ struct ClientTests {
 private struct Relations: MusicBrainzServing {
     let ids: [String]
     func spotifyIDs(groupID: String) async throws -> [String] { ids }
-    func newReleases(offset: Int) async throws -> CatalogPage<ReleaseGroup> { CatalogPage(items: [], nextOffset: nil) }
+    func searchReleases(_ search: ReleaseSearch, filter: ReleaseFilter, offset: Int) async throws -> CatalogPage<ReleaseGroup> {
+        CatalogPage(items: [], nextOffset: nil)
+    }
     func tracks(groupID: String) async throws -> ReleaseTracks? { nil }
     func allowManualRetry() async {}
 }
